@@ -1,4 +1,4 @@
-import { notFound, redirect } from 'next/navigation';
+import { notFound, permanentRedirect } from 'next/navigation';
 import ebooksData from '@/data/ebooks.json';
 import { Ebook } from '@/types';
 import { parseBookHtml } from '@/lib/ebookParser';
@@ -30,7 +30,7 @@ export default async function BookQuestionsPage({ params }: BookQuestionsPagePro
   });
 
   const defaultChapterId = firstWithQuestions ? firstWithQuestions.id : 'toc-ind-0';
-  redirect(`/ebooks/${book_id}/questions/${defaultChapterId}`);
+  permanentRedirect(`/ebooks/${book_id}/questions/${defaultChapterId}`);
 }
 
 export async function generateMetadata({ params }: BookQuestionsPageProps) {

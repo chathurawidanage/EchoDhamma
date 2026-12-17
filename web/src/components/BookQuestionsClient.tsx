@@ -15,9 +15,96 @@ interface BookQuestionsClientProps {
   chapterId: string;
 }
 
+function getQuestionCountForTocIndex(parsedBook: ParsedBook, index: number): number {
+  const item = parsedBook.toc[index];
+  if (!item) return 0;
+
+  const currentLevelNum = item.level === 'H1' ? 1 : item.level === 'H2' ? 2 : 3;
+
+  // Collect all child/descendant TOC IDs
+  const targetIds = [item.id];
+  for (let i = index + 1; i < parsedBook.toc.length; i++) {
+    const nextItem = parsedBook.toc[i];
+    const nextLevelNum = nextItem.level === 'H1' ? 1 : nextItem.level === 'H2' ? 2 : 3;
+    if (nextLevelNum <= currentLevelNum) {
+      break; // Reached next sibling or higher parent
+    }
+    targetIds.push(nextItem.id);
+  }
+
+  const bookQuestions = parsedBook.questions || {};
+  let count = 0;
+  targetIds.forEach(id => {
+    const list = bookQuestions[id];
+    if (list && Array.isArray(list)) {
+      count += list.length;
+    }
+  });
+  return count;
+}
+
+function resolveActiveTocId(parsedBook: ParsedBook, chapterId: string): string | null {
+  if (chapterId) {
+    if (chapterId === 'all') return 'all';
+    const match = parsedBook.toc.find(t => t.id === chapterId);
+    if (match) return match.id;
+  }
+  const firstWithQuestions = parsedBook.toc.find((_, idx) => getQuestionCountForTocIndex(parsedBook, idx) > 0);
+  if (firstWithQuestions) return firstWithQuestions.id;
+  return parsedBook.toc[0]?.id || null;
+}
+
+function gatherQuestionsForSection(parsedBook: ParsedBook, tocId: string): Question[] {
+  const bookQuestions = parsedBook.questions || {};
+  const gatheredQuestions: Question[] = [];
+
+  if (tocId === 'all') {
+    Object.values(bookQuestions).forEach(list => {
+      if (list && Array.isArray(list)) {
+        gatheredQuestions.push(...list);
+      }
+    });
+    return gatheredQuestions;
+  }
+
+  const tocIndex = parsedBook.toc.findIndex(t => t.id === tocId);
+  if (tocIndex === -1) {
+    return [];
+  }
+
+  const clickedItem = parsedBook.toc[tocIndex];
+  const targetTocIds = [clickedItem.id];
+  const clickedLevelOrder = clickedItem.level === 'H1' ? 1 : clickedItem.level === 'H2' ? 2 : 3;
+
+  for (let i = tocIndex + 1; i < parsedBook.toc.length; i++) {
+    const currentItem = parsedBook.toc[i];
+    const currentLevelOrder = currentItem.level === 'H1' ? 1 : currentItem.level === 'H2' ? 2 : 3;
+    if (currentLevelOrder <= clickedLevelOrder) {
+      break;
+    }
+    targetTocIds.push(currentItem.id);
+  }
+
+  targetTocIds.forEach(id => {
+    const list = bookQuestions[id];
+    if (list && Array.isArray(list)) {
+      gatheredQuestions.push(...list);
+    }
+  });
+
+  return gatheredQuestions;
+}
+
 export default function BookQuestionsClient({ book, parsedBook, chapterId }: BookQuestionsClientProps) {
-  // Q&A Mode State
-  const [qaQuestions, setQaQuestions] = useState<Question[]>([]);
+  const activeTocId = useMemo(
+    () => resolveActiveTocId(parsedBook, chapterId),
+    [chapterId, parsedBook]
+  );
+
+  // Q&A Mode State (initialized synchronously for SSR so real questions render in HTML)
+  const [qaQuestions, setQaQuestions] = useState<Question[]>(() =>
+    activeTocId ? gatherQuestionsForSection(parsedBook, activeTocId) : []
+  );
   const [currentQuestionIdx, setCurrentQuestionIdx] = useState<number>(0);
   const [selectedOptionIdx, setSelectedOptionIdx] = useState<number | null>(null);
   const [selectedOptionIndices, setSelectedOptionIndices] = useState<number[]>([]);
@@ -53,51 +140,7 @@ export default function BookQuestionsClient({ book, parsedBook, chapterId }: Boo
   }, [parsedBook]);
 
   // Helper to get total number of questions for a TOC item (and its descendants)
-  const getQuestionCount = (index: number) => {
-    const item = parsedBook.toc[index];
-    if (!item) return 0;
-
-    const currentLevelNum = item.level === 'H1' ? 1 : item.level === 'H2' ? 2 : 3;
-
-    // Collect all child/descendant TOC IDs
-    const targetIds = [item.id];
-    for (let i = index + 1; i < parsedBook.toc.length; i++) {
-      const nextItem = parsedBook.toc[i];
-      const nextLevelNum = nextItem.level === 'H1' ? 1 : nextItem.level === 'H2' ? 2 : 3;
-      if (nextLevelNum <= currentLevelNum) {
-        break; // Reached next sibling or higher parent
-      }
-      targetIds.push(nextItem.id);
-    }
-
-    const bookQuestions = parsedBook.questions || {};
-    let count = 0;
-    targetIds.forEach(id => {
-      const list = bookQuestions[id];
-      if (list && Array.isArray(list)) {
-        count += list.length;
-      }
-    });
-    return count;
-  };
-
-  // Helper to determine if a TOC item (and its descendants) has questions
-  const hasQuestions = (index: number) => {
-    return getQuestionCount(index) > 0;
-  };
-
-
-  const activeTocId = useMemo(() => {
-    if (chapterId) {
-      if (chapterId === 'all') return 'all';
-      const match = parsedBook.toc.find(t => t.id === chapterId);
-      if (match) return match.id;
-    }
-    // Find first TOC item that has questions
-    const firstWithQuestions = parsedBook.toc.find((_, idx) => hasQuestions(idx));
-    if (firstWithQuestions) return firstWithQuestions.id;
-    return parsedBook.toc[0]?.id || null;
-  }, [chapterId, parsedBook]);
+  const getQuestionCount = (index: number) => getQuestionCountForTocIndex(parsedBook, index);
 
   // Load settings on mount
   useEffect(() => {
@@ -147,43 +190,7 @@ export default function BookQuestionsClient({ book, parsedBook, chapterId }: Boo
 
   // Load and shuffle questions for the selected section
   const loadQuestionsForSection = (tocId: string) => {
-    const bookQuestions = parsedBook.questions || {};
-    const gatheredQuestions: Question[] = [];
-
-    if (tocId === 'all') {
-      Object.values(bookQuestions).forEach(list => {
-        if (list && Array.isArray(list)) {
-          gatheredQuestions.push(...list);
-        }
-      });
-    } else {
-      const tocIndex = parsedBook.toc.findIndex(t => t.id === tocId);
-      if (tocIndex === -1) {
-        setQaQuestions([]);
-        return;
-      }
-
-      const clickedItem = parsedBook.toc[tocIndex];
-      const targetTocIds = [clickedItem.id];
-
-      const clickedLevelOrder = clickedItem.level === 'H1' ? 1 : clickedItem.level === 'H2' ? 2 : 3;
-
-      for (let i = tocIndex + 1; i < parsedBook.toc.length; i++) {
-        const currentItem = parsedBook.toc[i];
-        const currentLevelOrder = currentItem.level === 'H1' ? 1 : currentItem.level === 'H2' ? 2 : 3;
-        if (currentLevelOrder <= clickedLevelOrder) {
-          break;
-        }
-        targetTocIds.push(currentItem.id);
-      }
-
-      targetTocIds.forEach(id => {
-        const list = bookQuestions[id];
-        if (list && Array.isArray(list)) {
-          gatheredQuestions.push(...list);
-        }
-      });
-    }
+    const gatheredQuestions = gatherQuestionsForSection(parsedBook, tocId);
 
     const isLocalhost = typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
 

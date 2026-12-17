@@ -3,6 +3,7 @@ import ebooksData from '@/data/ebooks.json';
 import { Ebook } from '@/types';
 import BookReaderClient from '@/components/BookReaderClient';
 import { parseBookHtml } from '@/lib/ebookParser';
+import { stripHtml, truncateAtWord } from '@/utils/format';
 
 interface ReadBookChapterPageProps {
   params: Promise<{ book_id: string; chapter_id: string }>;
@@ -147,16 +148,41 @@ export async function generateMetadata({ params }: ReadBookChapterPageProps) {
   }
 
   let chapterTitle = 'කියවන්න';
+  let canonicalChapterId = chapter_id;
+  let chapterExcerpt = '';
   if (book.html_url) {
     try {
       const parsedBook = await parseBookHtml(book.html_url);
-      const match = parsedBook.toc.find(t => t.id === chapter_id);
-      if (match) {
-        chapterTitle = match.title;
+      let resolvedChapter = parsedBook.chapters.find(c => c.id === chapter_id);
+      if (resolvedChapter) {
+        chapterTitle = resolvedChapter.title;
+        canonicalChapterId = resolvedChapter.id;
       } else {
-        const chapterMatch = parsedBook.chapters.find(c => c.id === chapter_id);
-        if (chapterMatch) {
-          chapterTitle = chapterMatch.title;
+        const match = parsedBook.toc.find(t => t.id === chapter_id);
+        if (match) {
+          chapterTitle = match.title;
+          const splitChapter = parsedBook.chapters.find(c => c.id === match.id);
+          if (splitChapter) {
+            resolvedChapter = splitChapter;
+            canonicalChapterId = splitChapter.id;
+          } else {
+            canonicalChapterId = match.chapterId;
+            resolvedChapter = parsedBook.chapters.find(c => c.id === match.chapterId);
+          }
+        } else {
+          const containingChapter = parsedBook.chapters.find(
+            (c) => c.content.includes(`id="${chapter_id}"`) || c.content.includes(`id='${chapter_id}'`)
+          );
+          if (containingChapter) {
+            resolvedChapter = containingChapter;
+            canonicalChapterId = containingChapter.id;
+          }
+        }
+      }
+      if (resolvedChapter && resolvedChapter.id !== 'titlepage' && resolvedChapter.id !== 'colophon') {
+        const plain = stripHtml(resolvedChapter.content);
+        if (plain.length > 40) {
+          chapterExcerpt = truncateAtWord(plain, 155);
         }
       }
     } catch (e) {
@@ -164,25 +190,26 @@ export async function generateMetadata({ params }: ReadBookChapterPageProps) {
     }
   }
 
-  const pagePath = `/ebooks/${book_id}/read/${chapter_id}`;
+  const canonicalPath = `/ebooks/${book_id}/read/${canonicalChapterId}`;
+  const metaDescription = chapterExcerpt || truncateAtWord(`${book.title} - ${chapterTitle}: ${book.description}`, 155);
 
   return {
     title: `${chapterTitle} - ${book.title} | DamSak.org`,
-    description: `${book.title} - ${chapterTitle}: ${book.description.substring(0, 120)}`,
+    description: metaDescription,
     alternates: {
-      canonical: pagePath,
+      canonical: canonicalPath,
     },
     openGraph: {
       title: `${chapterTitle} - ${book.title}`,
-      description: book.description.substring(0, 160),
-      url: pagePath,
+      description: metaDescription,
+      url: canonicalPath,
       type: 'article',
       images: [{ url: book.cover_url }],
     },
     twitter: {
       card: 'summary_large_image',
       title: `${chapterTitle} - ${book.title} | DamSak.org`,
-      description: book.description.substring(0, 160),
+      description: metaDescription,
       images: [book.cover_url],
     },
   };
@@ -195,24 +222,16 @@ export async function generateStaticParams() {
     if (book.html_url) {
       try {
         const parsedBook = await parseBookHtml(book.html_url);
+        const seenChapterIds = new Set<string>();
 
-        // Add special chapters
-        const specialChapters = ['titlepage', 'colophon'];
-        for (const cid of specialChapters) {
-          if (parsedBook.chapters.some(c => c.id === cid)) {
+        for (const chapter of parsedBook.chapters) {
+          if (!seenChapterIds.has(chapter.id)) {
+            seenChapterIds.add(chapter.id);
             params.push({
               book_id: book.id,
-              chapter_id: cid,
+              chapter_id: chapter.id,
             });
           }
-        }
-
-        // Add all TOC items
-        for (const item of parsedBook.toc) {
-          params.push({
-            book_id: book.id,
-            chapter_id: item.id,
-          });
         }
       } catch (err) {
         console.error(`generateStaticParams: Failed to parse ebook ${book.id}`, err);

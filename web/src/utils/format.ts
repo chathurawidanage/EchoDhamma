@@ -53,3 +53,30 @@ export function formatDate(dateStr: string): string {
     return dateStr;
   }
 }
+
+/**
+ * Strips HTML tags and normalizes whitespace into plain text.
+ */
+export function stripHtml(html?: string): string {
+  if (!html) return '';
+  return html
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Truncates text to at most `maxLen` characters at a word boundary, appending "..." if trimmed.
+ */
+export function truncateAtWord(text: string, maxLen = 155): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen - 3);
+  const lastSpace = sliced.lastIndexOf(' ');
+  const base = lastSpace > maxLen * 0.5 ? sliced.slice(0, lastSpace) : sliced;
+  return `${base.trimEnd()}...`;
+}

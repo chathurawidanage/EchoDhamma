@@ -449,7 +449,7 @@ export default function BookReaderClient({
           </button>
 
           <div className={styles.titleInfo}>
-            <h1 className={styles.bookTitle}>{book.title}</h1>
+            <span className={styles.bookTitle}>{book.title}</span>
             <span className={styles.bookAuthor}>{book.author}</span>
           </div>
         </div>

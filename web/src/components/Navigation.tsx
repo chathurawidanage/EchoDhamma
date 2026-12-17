@@ -46,7 +46,7 @@ export default function Navigation({ theros }: NavigationProps) {
     <header className={`${styles.header} glass`} data-nosnippet>
       <div className={styles.headerContent}>
         <Link href="/" className={styles.logoLink}>
-          <img src="/logo-icon.png" alt="DamSak.org Logo" className={styles.logoIcon} />
+          <img src="/logo-icon.png" alt="DamSak.org Logo" className={styles.logoIcon} width={32} height={32} />
           <span className={styles.logoText}>
             <span className="title-gradient">DamSak</span>
             <span className={styles.logoOrg}>.org</span>
@@ -81,7 +81,10 @@ export default function Navigation({ theros }: NavigationProps) {
                         src={thero.podcast.image_url.startsWith('http') ? thero.podcast.image_url : `${getTheroS3BaseUrl(thero)}/${thero.podcast.image_url}`}
                         alt={thero.name_sinhala || thero.name}
                         className={styles.dropdownTheroImage}
+                        width={28}
+                        height={28}
                         loading="lazy"
+                        decoding="async"
                         data-nosnippet
                       />
                     )}
@@ -149,7 +152,10 @@ export default function Navigation({ theros }: NavigationProps) {
                       src={thero.podcast.image_url.startsWith('http') ? thero.podcast.image_url : `${getTheroS3BaseUrl(thero)}/${thero.podcast.image_url}`}
                       alt={thero.name_sinhala || thero.name}
                       className={styles.mobileTheroImage}
+                      width={28}
+                      height={28}
                       loading="lazy"
+                      decoding="async"
                       data-nosnippet
                     />
                   ) : (

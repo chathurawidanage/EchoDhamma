@@ -1,4 +1,4 @@
-import { notFound, redirect } from 'next/navigation';
+import { notFound, permanentRedirect } from 'next/navigation';
 import ebooksData from '@/data/ebooks.json';
 import { Ebook } from '@/types';
 
@@ -15,7 +15,7 @@ export default async function BookPage({ params }: BookPageProps) {
   }
 
   // Redirect directly to the titlepage/chapter reader
-  redirect(`/ebooks/${book_id}/read/titlepage`);
+  permanentRedirect(`/ebooks/${book_id}/read/titlepage`);
 }
 
 export async function generateMetadata({ params }: BookPageProps) {

@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { getTheros, getTheroById } from '@/utils/theros.server';
 import { getTheroS3BaseUrl } from '@/utils/theros';
 import { fetchPodcastFeed } from '@/utils/rssParser';
+import { truncateAtWord } from '@/utils/format';
 import EpisodeList from '@/components/EpisodeList';
 import { 
   YoutubeIcon, 
@@ -97,17 +98,21 @@ export default async function TheroPage({ params, searchParams }: TheroPageProps
         },
       ],
     },
-    {
-      '@type': 'ItemList',
-      name: `${displayName} - සියලු ධර්ම දේශනා එකතුව`,
-      numberOfItems: episodes.length,
-      itemListElement: episodes.map((ep, idx) => ({
-        '@type': 'ListItem',
-        position: idx + 1,
-        name: ep.clean_title || ep.display_title || ep.title,
-        url: `https://damsak.org/podcast/${thero.id}/${ep.id}`,
-      })),
-    },
+    ...(currentPage === 1
+      ? [
+          {
+            '@type': 'ItemList',
+            name: `${displayName} - සියලු ධර්ම දේශනා එකතුව`,
+            numberOfItems: episodes.length,
+            itemListElement: episodes.map((ep, idx) => ({
+              '@type': 'ListItem',
+              position: idx + 1,
+              name: ep.clean_title || ep.display_title || ep.title,
+              url: `https://damsak.org/podcast/${thero.id}/${ep.id}`,
+            })),
+          },
+        ]
+      : []),
   ];
 
   const jsonLd = {
@@ -135,6 +140,9 @@ export default async function TheroPage({ params, searchParams }: TheroPageProps
                 src={logoUrl} 
                 alt={thero.name_sinhala || thero.name}
                 className={styles.avatarImg}
+                width={140}
+                height={140}
+                fetchPriority="high"
               />
             ) : (
               initialLetters
@@ -209,9 +217,9 @@ export default async function TheroPage({ params, searchParams }: TheroPageProps
         </div>
 
         <section className={styles.episodesSection}>
-          <h4 className={styles.sectionTitle}>
+          <h2 className={styles.sectionTitle}>
             ධර්ම දේශනා එකතුව <span className="english-sub">Episodes</span>
-          </h4>
+          </h2>
           <EpisodeList 
             episodes={episodes} 
             theroId={thero_id} 
@@ -240,20 +248,33 @@ export async function generateMetadata({ params, searchParams }: TheroPageProps)
   const displayName = thero.name_sinhala 
     ? `${thero.name_sinhala} (${thero.name})` 
     : thero.name;
+  const seoSubject = thero.name_sinhala
+    ? `${thero.name_sinhala} ධර්ම දේශනා (${thero.name})`
+    : `${thero.name} Dhamma Deshana`;
   const pagePath = pageNum > 1 ? `/podcast/${thero_id}?page=${pageNum}` : `/podcast/${thero_id}`;
   const titleText = pageNum > 1 
-    ? `${displayName} - පිටුව ${pageNum} | DamSak.org`
-    : `${displayName} | DamSak.org`;
+    ? `${seoSubject} - පිටුව ${pageNum} | DamSak.org`
+    : `${seoSubject} - Audio Podcast | DamSak.org`;
+  const descPrefix = `${thero.name_sinhala || thero.name}ගේ ධර්ම දේශනා (Sinhala Dhamma Deshana) Audio Podcast ලෙස නොමිලේ ශ්‍රවණය කරන්න — Spotify, Apple Podcasts සහ DamSak.org හරහා.`;
+  const descText = truncateAtWord(`${descPrefix} ${thero.podcast.description}`, 160);
 
   return {
     title: titleText,
-    description: thero.podcast.description.substring(0, 160),
+    description: descText,
+    ...(pageNum > 1
+      ? {
+          robots: {
+            index: false,
+            follow: true,
+          },
+        }
+      : {}),
     alternates: {
       canonical: pagePath,
     },
     openGraph: {
       title: titleText,
-      description: thero.podcast.description.substring(0, 160),
+      description: descText,
       url: pagePath,
       images: [
         {
@@ -267,7 +288,7 @@ export async function generateMetadata({ params, searchParams }: TheroPageProps)
     twitter: {
       card: 'summary_large_image',
       title: titleText,
-      description: thero.podcast.description.substring(0, 160),
+      description: descText,
       images: [logoUrl],
     },
   };

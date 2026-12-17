@@ -1,8 +1,24 @@
+import type { Metadata } from 'next';
 import Link from 'next/link';
 import { getTheros } from '@/utils/theros.server';
 import { getTheroS3BaseUrl } from '@/utils/theros';
 import { BookIcon } from '@/components/Icons';
 import styles from './page.module.css';
+
+export const metadata: Metadata = {
+  alternates: {
+    canonical: '/',
+  },
+  openGraph: {
+    url: '/',
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: 'DamSak.org - නිර්මල ශ්‍රී සද්ධර්ම ප්‍රතිධ්වනිය',
+    description: 'DamSak.org - නිර්මල ශ්‍රී සද්ධර්ම ප්‍රතිධ්වනිය. කාර්යබහුල ජීවිතයට ගැලපෙන පරිදි උසස් ප්‍රමිතියේ ධර්ම දේශනා Audio Podcasts ලෙස ශ්‍රවණය කරන්න සහ කියවීමට පහසු EPUB ඊ-පොත් (Ebooks) ක්‍රමවත්ව පරිශීලනය කරන්න.',
+    images: ['/logo-full.png'],
+  },
+};
 
 export default function HomePage() {
   const theros = getTheros();
@@ -53,14 +69,21 @@ export default function HomePage() {
             </p>
           </div>
           <div className={styles.heroLogoContainer}>
-            <img src="/logo-icon.png" alt="DamSak.org Dharmachakra Logo" className={styles.heroLogo} />
+            <img
+              src="/logo-icon.png"
+              alt="DamSak.org Dharmachakra Logo"
+              className={styles.heroLogo}
+              width={180}
+              height={180}
+              fetchPriority="high"
+            />
           </div>
         </section>
 
         <section className={styles.section}>
-          <h3 className={styles.sectionTitle}>
+          <h2 className={styles.sectionTitle}>
             ධර්ම දේශනා පෝඩ්කාස්ට් <span className="english-sub">Dhamma Podcasts</span>
-          </h3>
+          </h2>
           <div className={styles.theroGrid}>
             {theros.map((thero) => (
               <Link
@@ -75,18 +98,22 @@ export default function HomePage() {
                       src={thero.podcast.image_url.startsWith('http') ? thero.podcast.image_url : `${getTheroS3BaseUrl(thero)}/${thero.podcast.image_url}`}
                       alt={thero.name_sinhala || thero.name}
                       className={styles.avatarImg}
+                      width={80}
+                      height={80}
+                      loading="lazy"
+                      decoding="async"
                     />
                   ) : (
                     thero.name.split(' ').filter(n => !n.startsWith('Ven.') && !n.startsWith('Thero') && !n.startsWith('අති') && !n.startsWith('පූජ්‍ය')).map(n => n[0]).join('') || 'Ven'
                   )}
                 </div>
                 <div className={styles.theroCardContent}>
-                  <h4 className={styles.theroName}>
+                  <h3 className={styles.theroName}>
                     {thero.name_sinhala || thero.name}
                     {thero.name_sinhala && (
                       <span className={styles.englishNameSub}>{thero.name}</span>
                     )}
-                  </h4>
+                  </h3>
                   <p className={styles.podcastDesc}>{thero.podcast.description}</p>
                   <div className={styles.theroCardFooter}>
                     <span>දේශනා ශ්‍රවණය කරන්න →</span>
@@ -98,9 +125,9 @@ export default function HomePage() {
         </section>
 
         <section className={styles.section}>
-          <h3 className={styles.sectionTitle}>
+          <h2 className={styles.sectionTitle}>
             දහම් පොත්පත් <span className="english-sub">Dhamma Ebooks</span>
-          </h3>
+          </h2>
           <div className={styles.ebookContainer}>
             <Link
               href="/ebooks"
@@ -112,9 +139,9 @@ export default function HomePage() {
                   <BookIcon size={32} />
                 </div>
                 <div>
-                  <h4>
+                  <h3>
                     දහම් පොත් එකතුව <span className="english-sub">Dhamma Ebook Library</span>
-                  </h4>
+                  </h3>
                   <p>අති පූජ්‍ය රේරුකානේ චන්දවිමල මහා නාහිමියන්ගේ ධර්ම ග්‍රන්ථ ඇතුළු අනෙකුත් දහම් පොත් කියවීමට සහ භාගත (Download) කර ගැනීමට පිවිසෙන්න.</p>
                 </div>
               </div>

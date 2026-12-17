@@ -1,5 +1,4 @@
-/* Google Fonts Import for modern typography */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Noto+Sans+Sinhala:wght@300;400;500;600;700&display=swap');
+/* Fonts loaded via next/font/google in layout.tsx */
 
 :root {
   /* Buddhist Mind-Soothing Dark Palette */
@@ -29,7 +28,7 @@
   --max-content-width: 1200px;
   
   /* Fonts */
-  --font-sans: 'Inter', 'Noto Sans Sinhala', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-sans: var(--font-inter), var(--font-noto-sinhala), -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   
   /* Interactive Defaults */
   --transition-smooth: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);

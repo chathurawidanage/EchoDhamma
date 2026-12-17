@@ -34,9 +34,9 @@ export default function EpisodeCard({ episode, theroId }: EpisodeCardProps) {
           </Badge>
         </div>
 
-        <h4 className={styles.title} title={cleanTitle}>
+        <h3 className={styles.title} title={cleanTitle}>
           {cleanTitle}
-        </h4>
+        </h3>
 
         {(seriesName || episodeNumber) && (
           <div className={styles.seriesRow}>

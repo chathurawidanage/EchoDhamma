@@ -126,7 +126,7 @@ export default function EbooksPage() {
         {/* Credits and Punyanimodana Footer Card */}
         <footer className={`${styles.creditsCard} glass`}>
           <div className={styles.creditsContent}>
-            <h3>පුණ්‍යානුමෝදනාව සහ මූලාශ්‍ර කෘතඥතාව</h3>
+            <h2>පුණ්‍යානුමෝදනාව සහ මූලාශ්‍ර කෘතඥතාව</h2>
             <p className={styles.creditsTextSinhala}>
               මෙම පොත් එකතුවේ ඇති ඊ-පොත් (EPUB) සැකසීමට සහ අපගේ මාර්ගගත කියවනය (Online Reader) සඳහා <a href="https://pitaka.lk/books/" target="_blank" rel="noopener noreferrer" className={styles.creditLink}>pitaka.lk</a> වෙබ් අඩවියේ ඇති ඩිජිටල්කරණය කරන ලද මුල් HTML ලිපිගොනු මූලාශ්‍ර කරගන්නා ලදී. එම දහම් පොත් ඩිජිටල්කරණය කර පොදු පරිහරණය සඳහා විවෘතව ලබාදීම පිළිබඳව pitaka.lk කණ්ඩායමට අපගේ ගෞරවනීය ස්තූතිය සහ පුණ්‍යානුමෝදනාව මෙයින් පළ කර සිටිමු.
             </p>

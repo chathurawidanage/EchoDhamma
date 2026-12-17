@@ -2,5 +2,6 @@
 
 User-agent: *
 Allow: /
+Disallow: /ebooks/*/questions/*.json
 
 Sitemap: https://damsak.org/sitemap.xml

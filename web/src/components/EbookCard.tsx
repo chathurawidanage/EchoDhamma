@@ -24,6 +24,10 @@ export default function EbookCard({ ebook }: EbookCardProps) {
             alt={ebook.title}
             onError={() => setImgError(true)}
             className={styles.coverImage}
+            width={240}
+            height={340}
+            loading="lazy"
+            decoding="async"
           />
         ) : (
           <div className={styles.coverPlaceholder}>
@@ -39,9 +43,9 @@ export default function EbookCard({ ebook }: EbookCardProps) {
 
       {/* Book details */}
       <div className={styles.bookInfo}>
-        <h4 className={styles.title} title={ebook.title}>
+        <h2 className={styles.title} title={ebook.title}>
           {ebook.title}
-        </h4>
+        </h2>
         {ebook.title_transliterated && (
           <span className={styles.titleTransliterated} title={ebook.title_transliterated}>
             {ebook.title_transliterated}
@@ -54,7 +58,7 @@ export default function EbookCard({ ebook }: EbookCardProps) {
         <div className={styles.actions}>
           {(ebook.pdf_url || ebook.html_url) && (
             <Link 
-              href={`/ebooks/${ebook.id}/read`}
+              href={`/ebooks/${ebook.id}/read/titlepage`}
               className={`${styles.actionBtn} ${styles.readBtn}`}
               id={`read-online-${ebook.id}`}
               onClick={() => {
@@ -70,7 +74,7 @@ export default function EbookCard({ ebook }: EbookCardProps) {
 
           {ebook.has_questions && (
             <Link 
-              href={`/ebooks/${ebook.id}/questions`}
+              href={`/ebooks/${ebook.id}/questions/all`}
               className={`${styles.actionBtn} ${styles.questionsBtn}`}
               id={`questions-${ebook.id}`}
               onClick={() => {
