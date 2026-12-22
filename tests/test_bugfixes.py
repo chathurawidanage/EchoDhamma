@@ -146,6 +146,8 @@ def test_needs_rss_refresh_ignores_non_rss_updates(db_and_thero):
 
 
 def test_discover_skips_live_and_upcoming():
+    from yt_dlp.utils import DownloadError
+
     mock_yt = MagicMock()
     mock_s3 = MagicMock()
     mock_s3.endpoint = "https://cdn.example.com"
@@ -157,6 +159,17 @@ def test_discover_skips_live_and_upcoming():
 
     mock_yt.get_video_info.return_value = {"id": "up1", "is_live": False, "live_status": "is_upcoming"}
     assert vp.discover("https://www.youtube.com/watch?v=up1") is None
+
+    mock_yt.get_video_info.side_effect = DownloadError(
+        "ERROR: [youtube] MUHgDogMMJo: Premieres in 8 minutes"
+    )
+    assert vp.discover("https://www.youtube.com/watch?v=MUHgDogMMJo") is None
+
+    mock_yt.get_video_info.side_effect = DownloadError(
+        "ERROR: [youtube] xyz: Video unavailable"
+    )
+    with pytest.raises(DownloadError):
+        vp.discover("https://www.youtube.com/watch?v=xyz")
 
 
 def test_enrich_raises_on_empty_ai_and_checks_thumbnail_result(tmp_path):

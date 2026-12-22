@@ -1,6 +1,7 @@
 import logging
 import os
 import requests
+from yt_dlp.utils import DownloadError
 from echodhamma.services.ai_manager import AIGenerationError
 from echodhamma.utils.date_utils import get_pub_date
 from echodhamma.utils.title_matcher import is_thero_in_content
@@ -27,7 +28,16 @@ class VideoProcessor:
         Stage 1: Fetch video info and evaluate title_match without calling AI
         or downloading audio.
         """
-        info = self.yt_client.get_video_info(video_url)
+        try:
+            info = self.yt_client.get_video_info(video_url)
+        except DownloadError as e:
+            msg = str(e).lower()
+            if "premieres in" in msg or "live event will begin" in msg:
+                logger.info(
+                    f"[{self.thero_name}] Skipping upcoming premiere/live event {video_url}: {e}"
+                )
+                return None
+            raise
 
         if info.get("is_live") or info.get("live_status") in (
             "is_live",

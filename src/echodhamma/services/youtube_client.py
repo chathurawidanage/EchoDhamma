@@ -123,6 +123,11 @@ class YouTubeClient:
 
                 if vid_id in chunk_existing:
                     consecutive_seen += 1
+                elif entry.get("live_status") in ("is_live", "is_upcoming"):
+                    logger.info(
+                        f"Skipping {vid_id} in {url}: live_status={entry.get('live_status')}."
+                    )
+                    continue
                 else:
                     consecutive_seen = 0
                     channel_items.append(
