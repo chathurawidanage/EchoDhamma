@@ -4,9 +4,9 @@ import datetime
 class RateLimiter:
     """Encapsulates sync‑rate‑limiting logic.
 
-    It stores a small JSON state in the configured S3 bucket (via the provided
-    ``S3Manager``) and offers helper methods to decide whether a sync attempt
-    should be performed and to update the persisted counters.
+    It stores sync state in PostgreSQL (via the provided ``DatabaseManager``)
+    and offers helper methods to decide whether a sync attempt should be
+    performed and to update the persisted counters.
 
     Supports two separate rate limits:
     - Video sync limit (max_videos_per_day): Controls overall video processing
@@ -15,18 +15,18 @@ class RateLimiter:
 
     def __init__(
         self,
-        s3_manager,
-        state_file: str,
+        db_manager,
+        thero_id: str,
         max_videos_per_day: int = 999,
         max_ai_calls_per_day: int = 999,
     ):
-        self.s3 = s3_manager
-        self.state_file = state_file
+        self.db = db_manager
+        self.thero_id = thero_id
         self.max_per_day = max_videos_per_day
         self.max_ai_calls_per_day = max_ai_calls_per_day
 
         # Load persisted state or initialise defaults
-        self.state = self.s3.load_state(self.state_file)
+        self.state = self.db.load_sync_state(self.thero_id)
         self.state.setdefault("videos_synced_today", 0)
         self.state.setdefault("last_sync_time", None)
         self.state.setdefault("last_sync_date", "")
@@ -114,27 +114,27 @@ class RateLimiter:
     # ---------------------------------------------------------------------
     def record_success(self):
         """Increment the daily counter and update the ``last_sync_time``.
-        The updated state is persisted to S3.
+        The updated state is persisted to PostgreSQL.
         """
         self.state["videos_synced_today"] += 1
         self.state["last_sync_time"] = datetime.datetime.now(
             datetime.timezone.utc
         ).isoformat()
-        self.s3.save_state(self.state_file, self.state)
+        self.db.save_sync_state(self.thero_id, self.state)
 
     def record_ai_call(self):
         """Increment the AI call counter and update the ``last_ai_call_time``.
-        The updated state is persisted to S3.
+        The updated state is persisted to PostgreSQL.
         """
         self.state["ai_calls_today"] += 1
         self.state["last_ai_call_time"] = datetime.datetime.now(
             datetime.timezone.utc
         ).isoformat()
-        self.s3.save_state(self.state_file, self.state)
+        self.db.save_sync_state(self.thero_id, self.state)
 
     def reset_daily_counter(self):
         """Reset the daily counters – useful when the script is started on a new
-        day.  This method does **not** write to S3; callers can decide when to
+        day.  This method does **not** write to PostgreSQL; callers can decide when to
         persist.
         """
         self.state["videos_synced_today"] = 0

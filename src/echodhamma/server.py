@@ -58,7 +58,7 @@ def _run_rss_update():
     global _current_task
     try:
         logger.info("Starting RSS update...")
-        run_rss_update_workflow()
+        run_rss_update_workflow(force=True)
         logger.info("RSS update completed.")
     except Exception as e:
         logger.error(f"Error during RSS update: {e}", exc_info=True)

@@ -31,13 +31,15 @@ class YouTubeClient:
         self,
         channel_urls,
         existing_ids=None,
+        existing_ids_checker=None,
         chunk_size=100,
         consecutive_seen_threshold=5,
         max_chunks=50,
     ):
         """
         Fetches basic video info from a list of channel URLs in chunks from newest to oldest.
-        If existing_ids is provided, stops crawling each channel once consecutive_seen_threshold
+        If existing_ids_checker (callable taking a list of IDs and returning existing subset) or
+        existing_ids is provided, stops crawling each channel once consecutive_seen_threshold
         consecutive already-seen videos are encountered.
         Interleaves videos across multiple channels so latest videos across all channels are processed first.
         Returns a list of dicts with id, url, title, upload_date.
@@ -53,6 +55,7 @@ class YouTubeClient:
             channel_items = self._fetch_channel_videos_chunked(
                 url,
                 existing_ids=existing_ids,
+                existing_ids_checker=existing_ids_checker,
                 chunk_size=chunk_size,
                 consecutive_seen_threshold=consecutive_seen_threshold,
                 max_chunks=max_chunks,
@@ -74,6 +77,7 @@ class YouTubeClient:
         self,
         url,
         existing_ids=None,
+        existing_ids_checker=None,
         chunk_size=100,
         consecutive_seen_threshold=5,
         max_chunks=50,
@@ -106,12 +110,18 @@ class YouTubeClient:
             consecutive_seen = 0
             stop_crawling = False
 
+            if existing_ids_checker is not None:
+                chunk_ids = [e["id"] for e in entries if e and "id" in e]
+                chunk_existing = existing_ids_checker(chunk_ids) if chunk_ids else set()
+            else:
+                chunk_existing = existing_ids or set()
+
             for entry in entries:
                 if not entry or "id" not in entry:
                     continue
                 vid_id = entry["id"]
 
-                if existing_ids and vid_id in existing_ids:
+                if vid_id in chunk_existing:
                     consecutive_seen += 1
                     if consecutive_seen >= consecutive_seen_threshold:
                         logger.info(

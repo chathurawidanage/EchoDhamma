@@ -2,7 +2,6 @@ import datetime
 import json
 import logging
 import os
-from concurrent.futures import ThreadPoolExecutor
 
 import sentry_sdk
 from dotenv import load_dotenv
@@ -12,6 +11,7 @@ from echodhamma.services.ai_manager import (
     AIManager,
 )
 from echodhamma.services.audio_processor import AudioProcessor
+from echodhamma.services.database import DatabaseManager
 from echodhamma.utils.logger import setup_logging
 from echodhamma.core.metrics import (
     filtered_items_counter,
@@ -43,7 +43,7 @@ DEFAULT_MAX_AI_CALLS_PER_DAY = 10
 
 
 class PodcastSync:
-    def __init__(self, thero_config):
+    def __init__(self, thero_config, db_manager=None):
         self.config = thero_config
         self.thero_id = thero_config["id"]
         self.blocklist = set(thero_config.get("blocklist", []))
@@ -55,6 +55,8 @@ class PodcastSync:
             "sync_config", {"max_videos_per_day": DEFAULT_MAX_VIDEOS_PER_DAY}
         )
 
+        self.db = db_manager or DatabaseManager()
+
         s3_conf = thero_config["s3"]
         self.s3 = S3Manager(
             endpoint=os.getenv(s3_conf["endpoint_env"]),
@@ -65,10 +67,9 @@ class PodcastSync:
         self.base_url = f"{self.s3.endpoint}/{self.s3.bucket}"
 
         self.audio = AudioProcessor(self.thero_name)
-        self.state_file = "sync_state.json"
         self.rate_limiter = RateLimiter(
-            self.s3,
-            self.state_file,
+            self.db,
+            self.thero_id,
             self.sync_config.get("max_videos_per_day", DEFAULT_MAX_VIDEOS_PER_DAY),
             self.sync_config.get("max_ai_calls_per_day", DEFAULT_MAX_AI_CALLS_PER_DAY),
         )
@@ -79,7 +80,12 @@ class PodcastSync:
                 api_key = os.getenv(api_key_var)
 
         self.ai_manager = (
-            AIManager(self.s3, self.rate_limiter, api_key=api_key)
+            AIManager(
+                db_manager=self.db,
+                thero_id=self.thero_id,
+                rate_limiter=self.rate_limiter,
+                api_key=api_key,
+            )
             if self.ai_config.get("enabled")
             else None
         )
@@ -120,6 +126,12 @@ class PodcastSync:
 
         return True
 
+    def _get_grace_period_days(self) -> float:
+        return self.sync_config.get(
+            "chapter_grace_period_days",
+            self.sync_config.get("chapter_grace_period_hours", 7 * 24) / 24,
+        )
+
     def _is_valid_episode(self, metadata):
         ai_resp = metadata.get("ai_response") or {}
         is_friendly = ai_resp.get("podcast_friendly", True)
@@ -141,10 +153,7 @@ class PodcastSync:
 
         # Chapters exist but are not yet aligned.
         # Check grace period: hold from RSS feed only while video is under 7 days old to give YouTube time to generate subtitles.
-        grace_days = self.sync_config.get(
-            "chapter_grace_period_days",
-            self.sync_config.get("chapter_grace_period_hours", 7 * 24) / 24,
-        )
+        grace_days = self._get_grace_period_days()
         pub_dt = get_safe_pub_date(metadata)
         age = datetime.datetime.now(datetime.timezone.utc) - pub_dt
 
@@ -180,7 +189,6 @@ class PodcastSync:
             self.config.get("youtube_channel_url")
         ]
 
-        existing_ids = self.s3.get_existing_video_ids()
         chunk_size = self.sync_config.get("channel_chunk_size", 100)
         consecutive_seen_threshold = self.sync_config.get(
             "consecutive_seen_threshold", 5
@@ -188,7 +196,9 @@ class PodcastSync:
 
         video_items = self.yt_client.get_channel_videos(
             urls,
-            existing_ids=existing_ids,
+            existing_ids_checker=lambda ids: self.db.get_existing_video_ids_in(
+                self.thero_id, ids
+            ),
             chunk_size=chunk_size,
             consecutive_seen_threshold=consecutive_seen_threshold,
         )
@@ -196,8 +206,12 @@ class PodcastSync:
 
         # Add whitelisted videos that are not in the channel video feeds
         fetched_ids = {item["id"] for item in video_items}
-        for vid_id in whitelisted_ids:
-            if vid_id not in fetched_ids and vid_id not in existing_ids:
+        unfetched_whitelist = whitelisted_ids - fetched_ids
+        if unfetched_whitelist:
+            existing_whitelist = self.db.get_existing_video_ids_in(
+                self.thero_id, unfetched_whitelist
+            )
+            for vid_id in unfetched_whitelist - existing_whitelist:
                 video_items.append(
                     {
                         "id": vid_id,
@@ -207,12 +221,13 @@ class PodcastSync:
                     }
                 )
 
+        processed_ids = set()
         for item in video_items:
             if not self._is_sync_allowed():
                 break
 
             vid_id = item["id"]
-            if vid_id in existing_ids:
+            if vid_id in processed_ids:
                 continue
 
             try:
@@ -222,8 +237,8 @@ class PodcastSync:
                 )
 
                 # Save metadata regardless of outcome to avoid re-processing
-                self.s3.save_metadata(metadata)
-                existing_ids.add(vid_id)
+                self.db.upsert_episode(self.thero_id, metadata)
+                processed_ids.add(vid_id)
 
                 if metadata.get("title_match") is False:
                     skipped_counter.labels(
@@ -254,7 +269,16 @@ class PodcastSync:
 
         logger.info(f"[{self.thero_name}] Sync complete.")
 
-    def refresh_rss(self):
+    def refresh_rss(self, force: bool = False):
+        grace_days = self._get_grace_period_days()
+        if not force and not self.db.needs_rss_refresh(
+            self.thero_id, grace_period_days=grace_days
+        ):
+            logger.info(
+                f"[{self.thero_name}] RSS feed is up to date (no episode changes). Skipping rebuild."
+            )
+            return
+
         logger.info(f"[{self.thero_name}] Refreshing RSS feed...")
 
         video_series_map = {}
@@ -276,27 +300,23 @@ class PodcastSync:
             f"[{self.thero_name}] Indexed {len(video_series_map)} videos from playlists."
         )
 
-        metadata_keys = self.s3.list_metadata_files()
+        candidates, original_count = self.db.get_episodes_for_rss(
+            self.thero_id,
+            blocklist=self.blocklist,
+            grace_period_days=grace_days,
+        )
         logger.info(
-            f"[{self.thero_name}] Found {len(metadata_keys)} metadata files in S3."
+            f"[{self.thero_name}] Found {len(candidates)} valid RSS episodes "
+            f"(of {original_count} total) in PostgreSQL."
         )
 
-        def process_metadata_item(key):
-            res = self.s3.get_json(key)
-            if res and self._is_valid_episode(res):
-                return self.feed_composer.prepare_feed_item(res, video_series_map)
-            return None
+        items = [
+            item
+            for res in candidates
+            if (item := self.feed_composer.prepare_feed_item(res, video_series_map))
+            is not None
+        ]
 
-        with ThreadPoolExecutor(max_workers=self.s3.max_concurrency) as executor:
-            items = [
-                res
-                for res in executor.map(process_metadata_item, metadata_keys)
-                if res is not None
-            ]
-
-        items = self.feed_composer.filter_and_sort_items(items)
-
-        original_count = len(metadata_keys)
         if len(items) < original_count:
             count = original_count - len(items)
             filtered_items_counter.labels(thero=self.thero_id).inc(count)
@@ -306,6 +326,8 @@ class PodcastSync:
         self.s3.upload_file(rss_file, rss_file, "application/xml")
         if os.path.exists(rss_file):
             os.remove(rss_file)
+
+        self.db.record_rss_built(self.thero_id)
 
         rss_url = f"{self.base_url}/{rss_file}"
         try:
@@ -326,79 +348,58 @@ class PodcastSync:
             return
 
         logger.info(f"[{self.thero_name}] Starting chapter alignment pass...")
-        metadata_keys = self.s3.list_metadata_files()
+        max_missing_retries = self.sync_config.get("max_transcript_retries_per_run", 20)
+        episodes = self.db.get_episodes_needing_alignment(
+            self.thero_id, max_missing_retries=max_missing_retries
+        )
+        logger.info(
+            f"[{self.thero_name}] Found {len(episodes)} episodes needing chapter alignment."
+        )
 
-        for key in metadata_keys:
+        for metadata in episodes:
             if not self.rate_limiter.can_ai_call_periodic()[0]:
                 logger.info(
                     f"[{self.thero_name}] AI rate limit hit, pausing alignment."
                 )
                 break
 
-            metadata = self.s3.get_json(key)
-            if not metadata:
-                continue
-
             video_id = metadata.get("id")
             ai_resp = metadata.get("ai_response")
 
-            if (
-                ai_resp
-                and ai_resp.get("chapters")
-                and not ai_resp.get("aligned_chapters")
-            ):
+            if ai_resp:
                 logger.info(f"[{self.thero_name}] Aligning chapters for {video_id}...")
                 self._perform_alignment(metadata, ai_resp)
 
     def _perform_alignment(self, metadata, ai_resp):
         transcript_path = None
         video_id = metadata["id"]
-        if self.s3.file_exists(f"{video_id}_transcript.missing"):
-            logger.warning(
-                f"[{self.thero_name}] Transcript missing marker found for {video_id}. Skipping alignment."
-            )
-            return
 
         try:
-            s3_transcript_key = f"transcripts/{video_id}.txt"
             try:
-                if self.s3.file_exists(s3_transcript_key):
+                transcript_text = self.db.get_transcript(self.thero_id, video_id)
+                if transcript_text:
                     logger.info(
-                        f"[{self.thero_name}] Transcript found in S3 for {video_id}. Using cached version."
+                        f"[{self.thero_name}] Transcript found in PostgreSQL for {video_id}. Using cached version."
                     )
-                    transcript_path = f"{video_id}_transcript.txt"
-                    self.s3.download_file(s3_transcript_key, transcript_path)
                 else:
                     transcript_text = get_transcript_text(metadata["original_url"])
-
                     if transcript_text:
-                        transcript_path = f"{video_id}_transcript.txt"
-                        with open(transcript_path, "w", encoding="utf-8") as f:
-                            f.write(transcript_text)
-
-                        self.s3.upload_file(
-                            transcript_path,
-                            s3_transcript_key,
-                            "text/plain",
+                        self.db.save_transcript(
+                            self.thero_id, video_id, transcript_text
                         )
+
+                if transcript_text:
+                    transcript_path = f"{video_id}_transcript.txt"
+                    with open(transcript_path, "w", encoding="utf-8") as f:
+                        f.write(transcript_text)
             except TranscriptsDisabled:
                 logger.warning(
-                    f"[{self.thero_name}] Subtitles disabled by creator for {video_id}. Creating missing marker."
+                    f"[{self.thero_name}] Subtitles disabled by creator for {video_id}. Marking transcript as disabled."
                 )
-                missing_file = f"{video_id}_transcript.missing"
-                with open(missing_file, "w", encoding="utf-8") as f:
-                    f.write(video_id)
-                try:
-                    self.s3.upload_file(missing_file, missing_file, "text/plain")
-                finally:
-                    if os.path.exists(missing_file):
-                        os.remove(missing_file)
+                self.db.mark_transcript_status(self.thero_id, video_id, "disabled")
                 return
             except NoTranscriptFound:
-                grace_days = self.sync_config.get(
-                    "chapter_grace_period_days",
-                    self.sync_config.get("chapter_grace_period_hours", 7 * 24) / 24,
-                )
+                grace_days = self._get_grace_period_days()
                 pub_dt = get_safe_pub_date(metadata)
                 age = datetime.datetime.now(datetime.timezone.utc) - pub_dt
 
@@ -408,21 +409,21 @@ class PodcastSync:
                     )
                     return
 
-                logger.warning(
-                    f"[{self.thero_name}] Subtitles missing after {grace_days}-day grace period for {video_id}. Creating missing marker."
-                )
-                missing_file = f"{video_id}_transcript.missing"
-                with open(missing_file, "w", encoding="utf-8") as f:
-                    f.write(video_id)
-                try:
-                    self.s3.upload_file(missing_file, missing_file, "text/plain")
-                finally:
-                    if os.path.exists(missing_file):
-                        os.remove(missing_file)
+                next_retry = self.db.schedule_transcript_retry(self.thero_id, video_id)
+                if next_retry is not None:
+                    logger.warning(
+                        f"[{self.thero_name}] Subtitles still missing after {grace_days}-day grace period "
+                        f"for {video_id}. Next retry scheduled for {next_retry.isoformat()}."
+                    )
+                else:
+                    logger.warning(
+                        f"[{self.thero_name}] Max transcript retries exhausted for {video_id}. "
+                        f"No further retries will be scheduled."
+                    )
                 return
             except Exception as e:
                 logger.warning(
-                    f"[{self.thero_name}] Warning: Failed to fetch/upload transcript: {e}"
+                    f"[{self.thero_name}] Warning: Failed to fetch/save transcript: {e}"
                 )
                 return
 
@@ -442,7 +443,7 @@ class PodcastSync:
                     metadata["ai_response"] = ai_resp
 
                     self.ai_manager.cache_response(video_id, ai_resp)
-                    self.s3.save_metadata(metadata)
+                    self.db.upsert_episode(self.thero_id, metadata)
 
                     formatted = self.feed_composer.format_chapters(ai_resp)
                     if formatted:
@@ -471,9 +472,9 @@ def run_sync_workflow():
     WorkflowRunner.run_for_all_theros(lambda config: PodcastSync(config).sync(), "Sync")
 
 
-def run_rss_update_workflow():
+def run_rss_update_workflow(force: bool = False):
     WorkflowRunner.run_for_all_theros(
-        lambda config: PodcastSync(config).refresh_rss(), "RSS Refresh"
+        lambda config: PodcastSync(config).refresh_rss(force=force), "RSS Refresh"
     )
 
 

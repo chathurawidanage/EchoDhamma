@@ -32,9 +32,15 @@ class AITimeoutError(AIGenerationError):
 
 class AIManager:
     def __init__(
-        self, s3_manager=None, rate_limiter=None, api_key=None, timeout_seconds=None
+        self,
+        db_manager=None,
+        thero_id=None,
+        rate_limiter=None,
+        api_key=None,
+        timeout_seconds=None,
     ):
-        self.s3_manager = s3_manager
+        self.db = db_manager
+        self.thero_id = thero_id
         self.rate_limiter = rate_limiter
         if not api_key:
             api_key = os.getenv("GEMINI_API_KEY")
@@ -111,13 +117,12 @@ class AIManager:
         return None
 
     def get_cached_response(self, video_id):
-        """Retrieves cached AI response from S3 if available."""
-        if not self.s3_manager:
+        """Retrieves cached AI response from PostgreSQL if available."""
+        if not self.db or not self.thero_id:
             return None
 
-        key = f"ai_cache/{video_id}.json"
         logger.debug(f"Checking AI cache for {video_id}...")
-        return self.s3_manager.get_json(key)
+        return self.db.get_ai_cache(self.thero_id, video_id)
 
     def align_chapters(self, video_url, chapters, transcript_path):
         """
@@ -188,13 +193,12 @@ class AIManager:
         return None
 
     def cache_response(self, video_id, response):
-        """Caches AI response to S3."""
-        if not self.s3_manager or not response:
+        """Caches AI response to PostgreSQL."""
+        if not self.db or not self.thero_id or not response:
             return
 
-        key = f"ai_cache/{video_id}.json"
         logger.info(f"Caching AI response for {video_id}...")
-        self.s3_manager.save_json(key, response)
+        self.db.save_ai_cache(self.thero_id, video_id, response)
 
     def _clean_and_parse_json(self, content):
         """
