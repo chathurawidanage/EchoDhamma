@@ -557,3 +557,36 @@ def test_sync_uses_chunked_existing_id_checker(db_and_thero):
     kwargs = mock_yt.get_channel_videos.call_args.kwargs
     assert callable(kwargs.get("existing_ids_checker"))
     assert kwargs.get("existing_ids") is None
+    assert kwargs.get("chunk_size") == 500
+
+
+def test_chunked_crawl_catches_out_of_order_new_videos():
+    from echodhamma.services.youtube_client import YouTubeClient
+
+    # 12 existing videos, then 1 out-of-order new video, then 6 existing videos at tail
+    entries = (
+        [{"id": f"ex_head_{i}", "title": f"Ex {i}"} for i in range(12)]
+        + [{"id": "new_delayed", "title": "Delayed Publish"}]
+        + [{"id": f"ex_tail_{i}", "title": f"Tail {i}"} for i in range(6)]
+    )
+    existing_set = {f"ex_head_{i}" for i in range(12)} | {
+        f"ex_tail_{i}" for i in range(6)
+    }
+
+    mock_ydl = MagicMock()
+    mock_ydl.__enter__.return_value = mock_ydl
+    mock_ydl.extract_info.return_value = {"entries": entries}
+
+    yt = YouTubeClient()
+    with patch("echodhamma.services.youtube_client.yt_dlp.YoutubeDL", return_value=mock_ydl):
+        items = yt._fetch_channel_videos_chunked(
+            "https://www.youtube.com/channel/test/videos",
+            existing_ids_checker=lambda ids: set(ids) & existing_set,
+            chunk_size=19,
+            consecutive_seen_threshold=5,
+        )
+
+    # Caught the out-of-order video after 12 consecutive existing ones
+    assert [it["id"] for it in items] == ["new_delayed"]
+    # Stopped before fetching chunk 2 because chunk 1 ended with 6 consecutive existing videos
+    assert mock_ydl.extract_info.call_count == 1

@@ -32,7 +32,7 @@ class YouTubeClient:
         channel_urls,
         existing_ids=None,
         existing_ids_checker=None,
-        chunk_size=100,
+        chunk_size=500,
         consecutive_seen_threshold=5,
         max_chunks=50,
     ):
@@ -78,7 +78,7 @@ class YouTubeClient:
         url,
         existing_ids=None,
         existing_ids_checker=None,
-        chunk_size=100,
+        chunk_size=500,
         consecutive_seen_threshold=5,
         max_chunks=50,
     ):
@@ -123,12 +123,6 @@ class YouTubeClient:
 
                 if vid_id in chunk_existing:
                     consecutive_seen += 1
-                    if consecutive_seen >= consecutive_seen_threshold:
-                        logger.info(
-                            f"Hit {consecutive_seen_threshold} consecutive existing videos in {url}. Stopping crawl at {vid_id}."
-                        )
-                        stop_crawling = True
-                        break
                 else:
                     consecutive_seen = 0
                     channel_items.append(
@@ -140,6 +134,12 @@ class YouTubeClient:
                             "upload_date": entry.get("upload_date"),
                         }
                     )
+
+            if consecutive_seen >= consecutive_seen_threshold:
+                logger.info(
+                    f"Chunk {start}-{end} in {url} ended with {consecutive_seen} consecutive existing videos. Stopping crawl."
+                )
+                stop_crawling = True
 
             if stop_crawling or len(entries) < chunk_size:
                 break

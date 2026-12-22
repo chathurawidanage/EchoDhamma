@@ -189,7 +189,7 @@ class PodcastSync:
             self.config.get("youtube_channel_url")
         ]
 
-        chunk_size = self.sync_config.get("channel_chunk_size", 100)
+        chunk_size = self.sync_config.get("channel_chunk_size", 500)
         consecutive_seen_threshold = self.sync_config.get(
             "consecutive_seen_threshold", 5
         )
