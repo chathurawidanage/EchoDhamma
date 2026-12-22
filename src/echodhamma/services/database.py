@@ -136,6 +136,12 @@ Index(
     episodes_table.c.thero_id,
     episodes_table.c.transcript_next_retry_at,
 )
+Index(
+    "ix_episodes_enrichment_pending",
+    episodes_table.c.thero_id,
+    episodes_table.c.title_match,
+    episodes_table.c.podcast_friendly,
+)
 
 episode_transcripts_table = Table(
     "episode_transcripts",
@@ -244,6 +250,13 @@ class DatabaseManager:
                 text(
                     "ALTER TABLE podcast_sync_state "
                     "ADD COLUMN IF NOT EXISTS last_rss_built_at TIMESTAMPTZ"
+                )
+            )
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_episodes_enrichment_pending "
+                    "ON episodes (thero_id, title_match, podcast_friendly) "
+                    "WHERE s3_audio_url IS NULL"
                 )
             )
 
@@ -544,6 +557,28 @@ class DatabaseManager:
         )
         with self.engine.begin() as conn:
             conn.execute(stmt)
+
+    def get_episodes_needing_enrichment(
+        self,
+        thero_id: str,
+        blocklist: set[str] | list[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        conditions = [
+            episodes_table.c.thero_id == thero_id,
+            episodes_table.c.title_match.is_(True),
+            episodes_table.c.podcast_friendly.is_(True),
+            episodes_table.c.s3_audio_url.is_(None),
+        ]
+        if blocklist:
+            conditions.append(episodes_table.c.video_id.notin_(list(blocklist)))
+        stmt = (
+            select(episodes_table)
+            .where(and_(*conditions))
+            .order_by(episodes_table.c.pub_date_dt.desc().nullslast())
+        )
+        with self.engine.connect() as conn:
+            rows = conn.execute(stmt).fetchall()
+        return [self.row_to_metadata(r) for r in rows]
 
     def get_episodes_needing_alignment(
         self, thero_id: str, max_missing_retries: int = 20

@@ -96,10 +96,10 @@ class PodcastSync:
         )
         self.feed_composer = FeedComposer(self.config)
 
-    def _is_sync_allowed(self) -> bool:
+    def _is_video_sync_allowed(self) -> bool:
         if not self.rate_limiter.can_sync_daily():
             logger.info(
-                f"[{self.thero_name}] Daily sync limit reached ({self.rate_limiter.max_per_day}). Stopping sync."
+                f"[{self.thero_name}] Daily sync limit reached ({self.rate_limiter.max_per_day}). Stopping enrichment."
             )
             return False
 
@@ -110,21 +110,29 @@ class PodcastSync:
             )
             return False
 
-        if self.ai_manager:
-            if not self.rate_limiter.can_ai_call_daily():
-                logger.info(
-                    f"[{self.thero_name}] Daily AI call limit reached ({self.rate_limiter.max_ai_calls_per_day}). Stopping sync."
-                )
-                return False
+        return True
 
-            can_ai_call, ai_wait_min = self.rate_limiter.can_ai_call_periodic()
-            if not can_ai_call:
-                logger.info(
-                    f"[{self.thero_name}] AI rate limited; waiting {ai_wait_min} minutes before next attempt."
-                )
-                return False
+    def _is_ai_allowed(self) -> bool:
+        if not self.ai_manager:
+            return True
+
+        if not self.rate_limiter.can_ai_call_daily():
+            logger.info(
+                f"[{self.thero_name}] Daily AI call limit reached ({self.rate_limiter.max_ai_calls_per_day}). Stopping enrichment."
+            )
+            return False
+
+        can_ai_call, ai_wait_min = self.rate_limiter.can_ai_call_periodic()
+        if not can_ai_call:
+            logger.info(
+                f"[{self.thero_name}] AI rate limited; waiting {ai_wait_min} minutes before next attempt."
+            )
+            return False
 
         return True
+
+    def _is_sync_allowed(self) -> bool:
+        return self._is_video_sync_allowed() and self._is_ai_allowed()
 
     def _get_grace_period_days(self) -> float:
         return self.sync_config.get(
@@ -175,16 +183,11 @@ class PodcastSync:
                 whitelisted_ids.add(item)
         return whitelisted_ids
 
-    def sync(self):
-        sync_run_counter.labels(thero=self.thero_id).inc()
-        logger.info(f"[{self.thero_name}] Starting sync...")
-
-        if not self._is_sync_allowed():
-            logger.info(
-                f"[{self.thero_name}] Sync not allowed due to rate limits, skipping."
-            )
-            return
-
+    def _discover_new_videos(self) -> int:
+        """
+        Stage 1: Always crawl YouTube and record discovered videos in PostgreSQL,
+        regardless of AI or video rate limits.
+        """
         urls = self.config.get("youtube_channel_urls", []) or [
             self.config.get("youtube_channel_url")
         ]
@@ -221,43 +224,29 @@ class PodcastSync:
                     }
                 )
 
+        discovered = 0
         processed_ids = set()
         for item in video_items:
-            if not self._is_sync_allowed():
-                break
-
             vid_id = item["id"]
             if vid_id in processed_ids:
                 continue
 
             try:
                 is_whitelisted = vid_id in whitelisted_ids
-                metadata = self.video_processor.process(
+                metadata = self.video_processor.discover(
                     item["url"], is_whitelisted=is_whitelisted
                 )
-
-                # Save metadata regardless of outcome to avoid re-processing
                 self.db.upsert_episode(self.thero_id, metadata)
                 processed_ids.add(vid_id)
+                discovered += 1
 
                 if metadata.get("title_match") is False:
                     skipped_counter.labels(
                         thero=self.thero_id, reason="title_mismatch"
                     ).inc()
-                elif (
-                    metadata.get("ai_response")
-                    and metadata["ai_response"].get("podcast_friendly") is False
-                ):
-                    skipped_counter.labels(
-                        thero=self.thero_id, reason="not_podcast_friendly"
-                    ).inc()
-                else:
-                    self.rate_limiter.record_success()
-                    success_counter.labels(thero=self.thero_id).inc()
-
             except Exception as e:
                 logger.error(
-                    f"[{self.thero_name}] Error during processing for {vid_id}: {e}",
+                    f"[{self.thero_name}] Error during discovery for {vid_id}: {e}",
                     exc_info=True,
                 )
                 with sentry_sdk.new_scope() as scope:
@@ -266,6 +255,71 @@ class PodcastSync:
                     sentry_sdk.capture_exception(e)
 
                 failure_counter.labels(thero=self.thero_id).inc()
+
+        logger.info(
+            f"[{self.thero_name}] Discovery complete: {discovered} new videos recorded."
+        )
+        return discovered
+
+    def _enrich_pending_episodes(self) -> int:
+        """
+        Stage 2: Process matched episodes awaiting AI enrichment and audio download
+        from PostgreSQL, respecting video and AI rate limits.
+        """
+        pending = self.db.get_episodes_needing_enrichment(
+            self.thero_id, blocklist=self.blocklist
+        )
+        logger.info(
+            f"[{self.thero_name}] Found {len(pending)} pending matched episodes awaiting enrichment."
+        )
+
+        enriched = 0
+        ai_blocked = False
+        for metadata in pending:
+            vid_id = metadata["id"]
+            if not self._is_video_sync_allowed():
+                break
+
+            if self.ai_manager and self.ai_manager.get_cached_response(vid_id) is None:
+                if ai_blocked or not self._is_ai_allowed():
+                    ai_blocked = True
+                    continue
+
+            try:
+                updated = self.video_processor.enrich_and_download(metadata)
+                self.db.upsert_episode(self.thero_id, updated)
+                enriched += 1
+
+                if (
+                    updated.get("ai_response")
+                    and updated["ai_response"].get("podcast_friendly") is False
+                ):
+                    skipped_counter.labels(
+                        thero=self.thero_id, reason="not_podcast_friendly"
+                    ).inc()
+                else:
+                    self.rate_limiter.record_success()
+                    success_counter.labels(thero=self.thero_id).inc()
+            except Exception as e:
+                logger.error(
+                    f"[{self.thero_name}] Error during enrichment for {vid_id}: {e}",
+                    exc_info=True,
+                )
+                with sentry_sdk.new_scope() as scope:
+                    scope.set_tag("video_id", vid_id)
+                    scope.set_tag("thero_id", self.thero_id)
+                    sentry_sdk.capture_exception(e)
+
+                failure_counter.labels(thero=self.thero_id).inc()
+
+        return enriched
+
+    def sync(self):
+        sync_run_counter.labels(thero=self.thero_id).inc()
+        logger.info(f"[{self.thero_name}] Starting sync...")
+
+        self._discover_new_videos()
+        self._enrich_pending_episodes()
 
         logger.info(f"[{self.thero_name}] Sync complete.")
 

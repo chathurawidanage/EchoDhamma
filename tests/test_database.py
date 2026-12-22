@@ -590,3 +590,134 @@ def test_chunked_crawl_catches_out_of_order_new_videos():
     assert [it["id"] for it in items] == ["new_delayed"]
     # Stopped before fetching chunk 2 because chunk 1 ended with 6 consecutive existing videos
     assert mock_ydl.extract_info.call_count == 1
+
+
+def test_enrichment_queue_query(db_and_thero):
+    db, thero_id = db_and_thero
+    rfc = datetime.datetime.now(datetime.timezone.utc).strftime(
+        "%a, %d %b %Y %H:%M:%S +0000"
+    )
+
+    def _ep(vid_id: str, **overrides) -> dict:
+        base = {
+            "id": vid_id,
+            "title": f"Ep {vid_id}",
+            "original_url": f"https://www.youtube.com/watch?v={vid_id}",
+            "s3_audio_url": None,
+            "pub_date": rfc,
+            "length_bytes": 0,
+            "duration": 600,
+            "title_match": True,
+            "ai_response": None,
+        }
+        base.update(overrides)
+        return base
+
+    db.upsert_episode(thero_id, _ep("ep_pending"))
+    db.upsert_episode(thero_id, _ep("ep_blocked"))
+    db.upsert_episode(thero_id, _ep("ep_mismatch", title_match=False))
+    db.upsert_episode(
+        thero_id, _ep("ep_unfriendly", ai_response={"podcast_friendly": False})
+    )
+    db.upsert_episode(
+        thero_id, _ep("ep_done", s3_audio_url="https://cdn.example.com/ep_done.mp3")
+    )
+
+    pending = db.get_episodes_needing_enrichment(thero_id, blocklist={"ep_blocked"})
+    assert [e["id"] for e in pending] == ["ep_pending"]
+
+
+def test_two_stage_sync_discovers_while_ai_rate_limited(db_and_thero):
+    db, thero_id = db_and_thero
+    config = _sample_thero_config(thero_id)
+    config["youtube_channel_urls"] = ["https://www.youtube.com/@test/videos"]
+    config["sync_config"] = {"max_videos_per_day": 10, "max_ai_calls_per_day": 18}
+
+    now_rfc = datetime.datetime.now(datetime.timezone.utc).strftime(
+        "%a, %d %b %Y %H:%M:%S +0000"
+    )
+    # Mark AI as just called -> periodic cooldown active
+    db.save_sync_state(
+        thero_id,
+        {
+            "videos_synced_today": 0,
+            "ai_calls_today": 1,
+            "last_sync_date": datetime.datetime.now(datetime.timezone.utc).strftime(
+                "%Y-%m-%d"
+            ),
+            "last_sync_time": None,
+            "last_ai_call_time": datetime.datetime.now(
+                datetime.timezone.utc
+            ).isoformat(),
+        },
+    )
+
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "test-bucket"
+    mock_yt = MagicMock()
+    mock_yt.get_channel_videos.return_value = [
+        {"id": "vid_new", "url": "https://www.youtube.com/watch?v=vid_new"},
+        {"id": "vid_cached", "url": "https://www.youtube.com/watch?v=vid_cached"},
+    ]
+    # Pre-cache AI response for vid_cached so it can enrich even while AI is on cooldown
+    db.save_ai_cache(thero_id, "vid_cached", {"podcast_friendly": True})
+
+    def _discover_side_effect(url, is_whitelisted=False):
+        vid = url.split("=")[-1]
+        return {
+            "id": vid,
+            "title": f"Title {vid}",
+            "original_url": url,
+            "s3_audio_url": None,
+            "s3_image_url": None,
+            "pub_date": now_rfc,
+            "length_bytes": 0,
+            "duration": 600,
+            "whitelisted": is_whitelisted,
+            "title_match": True,
+            "ai_response": None,
+            "thumbnail_url": f"https://img.example.com/{vid}.jpg",
+        }
+
+    def _enrich_side_effect(metadata):
+        res = dict(metadata)
+        res["ai_response"] = {"podcast_friendly": True}
+        res["s3_audio_url"] = f"https://cdn.example.com/{res['id']}.mp3"
+        res["length_bytes"] = 999
+        return res
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.YouTubeClient", return_value=mock_yt
+    ), patch("echodhamma.core.sync.AIManager") as mock_ai_cls:
+        mock_ai = mock_ai_cls.return_value
+        mock_ai.get_cached_response.side_effect = lambda vid: db.get_ai_cache(
+            thero_id, vid
+        )
+
+        ps = PodcastSync(config, db_manager=db)
+        ps.video_processor.discover = MagicMock(side_effect=_discover_side_effect)
+        ps.video_processor.enrich_and_download = MagicMock(
+            side_effect=_enrich_side_effect
+        )
+
+        # Stage 1 runs despite AI cooldown; vid_cached also enriches, vid_new stays queued
+        ps.sync()
+        assert db.get_episode(thero_id, "vid_new") is not None
+        assert db.get_episode(thero_id, "vid_new")["s3_audio_url"] is None
+        assert db.get_episode(thero_id, "vid_cached")["s3_audio_url"] == (
+            "https://cdn.example.com/vid_cached.mp3"
+        )
+        assert [e["id"] for e in db.get_episodes_needing_enrichment(thero_id)] == [
+            "vid_new"
+        ]
+
+        # Clear AI and video cooldowns and re-run -> vid_new gets enriched from DB queue
+        ps.rate_limiter.state["last_ai_call_time"] = None
+        ps.rate_limiter.state["last_sync_time"] = None
+        mock_yt.get_channel_videos.return_value = []
+        ps.sync()
+        assert db.get_episode(thero_id, "vid_new")["s3_audio_url"] == (
+            "https://cdn.example.com/vid_new.mp3"
+        )
+        assert db.get_episodes_needing_enrichment(thero_id) == []

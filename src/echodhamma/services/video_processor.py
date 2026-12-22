@@ -21,92 +21,113 @@ class VideoProcessor:
         self.thero_id = config.get("id", "unknown")
         self.base_url = f"{self.s3.endpoint}/{self.s3.bucket}"
 
-    def process(self, video_url, is_whitelisted=False):
+    def discover(self, video_url, is_whitelisted=False):
+        """
+        Stage 1: Fetch video info and evaluate title_match without calling AI
+        or downloading audio.
+        """
+        info = self.yt_client.get_video_info(video_url)
+
+        metadata = {
+            "id": info["id"],
+            "title": info.get("title", "No Title"),
+            "original_url": video_url,
+            "s3_audio_url": None,
+            "s3_image_url": None,
+            "pub_date": get_pub_date(info),
+            "length_bytes": 0,
+            "duration": info.get("duration", 0),
+            "whitelisted": is_whitelisted,
+            "title_match": True,
+            "ai_response": None,
+        }
+        if info.get("thumbnail"):
+            metadata["thumbnail_url"] = info["thumbnail"]
+
+        yt_description = info.get("description", "")
+        if (
+            not is_whitelisted
+            and "matcher" in self.config
+            and not is_thero_in_content(
+                metadata["title"], yt_description, self.config
+            )
+        ):
+            logger.info(
+                f"[{self.thero_name}] Skipping {metadata['id']}: Title mismatch."
+            )
+            metadata["title_match"] = False
+
+        return metadata
+
+    def enrich_and_download(self, metadata):
+        """
+        Stage 2: Generate/load AI metadata, then download, convert, and upload
+        audio + thumbnail for a matched episode.
+        """
         raw_file = None
         mp3_file = None
         img_file = None
+        result = dict(metadata)
+        video_id = result["id"]
+        video_url = result["original_url"]
 
         try:
-            metadata = {
-                "id": None,
-                "title": None,
-                "original_url": None,
-                "s3_audio_url": None,
-                "s3_image_url": None,
-                "pub_date": None,
-                "length_bytes": 0,
-                "duration": 0,
-                "title_match": True,
-                "ai_response": None,
-            }
-
-            info = self.yt_client.get_video_info(video_url)
-
-            metadata["id"] = info["id"]
-            metadata["title"] = info.get("title", "No Title")
-            metadata["original_url"] = video_url
-            metadata["pub_date"] = get_pub_date(info)
-            metadata["duration"] = info.get("duration", 0)
-            metadata["whitelisted"] = is_whitelisted
-
-            yt_description = info.get("description", "")
-            if (
-                not is_whitelisted
-                and "matcher" in self.config
-                and not is_thero_in_content(
-                    metadata["title"], yt_description, self.config
-                )
-            ):
-                logger.info(
-                    f"[{self.thero_name}] Skipping {metadata['id']}: Title mismatch."
-                )
-                metadata["title_match"] = False
-                return metadata
-
             if self.ai_manager:
-                metadata["ai_response"] = self._generate_ai_metadata(
-                    metadata["id"], video_url
+                result["ai_response"] = self._generate_ai_metadata(
+                    video_id, video_url
                 )
 
-            is_podcast_friendly = True
             if (
-                metadata["ai_response"]
-                and metadata["ai_response"].get("podcast_friendly") is False
+                result["ai_response"]
+                and result["ai_response"].get("podcast_friendly") is False
             ):
-                is_podcast_friendly = False
                 logger.info(
-                    f"[{self.thero_name}] Video {metadata['id']} is not podcast-friendly. Skipping audio processing."
+                    f"[{self.thero_name}] Video {video_id} is not podcast-friendly. Skipping audio processing."
                 )
-                return metadata
+                return result
 
-            if is_podcast_friendly:
-                logger.info(f"[{self.thero_name}] Downloading audio: {metadata['id']}")
-                raw_file = self.yt_client.download_audio(
-                    video_url, f"{metadata['id']}_raw.%(ext)s"
-                )
+            logger.info(f"[{self.thero_name}] Downloading audio: {video_id}")
+            raw_file = self.yt_client.download_audio(
+                video_url, f"{video_id}_raw.%(ext)s"
+            )
 
-                mp3_file = f"{metadata['id']}.mp3"
-                img_file = f"{metadata['id']}.jpg"
+            mp3_file = f"{video_id}.mp3"
+            img_file = f"{video_id}.jpg"
 
-                logger.info(f"[{self.thero_name}] Processing audio: {metadata['id']}")
-                self.audio.convert_to_mp3(raw_file, mp3_file)
+            logger.info(f"[{self.thero_name}] Processing audio: {video_id}")
+            self.audio.convert_to_mp3(raw_file, mp3_file)
 
-                logger.info(f"[{self.thero_name}] Uploading MP3: {metadata['id']}")
-                self.s3.upload_file(mp3_file, mp3_file, "audio/mpeg")
-                metadata["s3_audio_url"] = f"{self.base_url}/{mp3_file}"
-                metadata["length_bytes"] = os.path.getsize(mp3_file)
+            logger.info(f"[{self.thero_name}] Uploading MP3: {video_id}")
+            self.s3.upload_file(mp3_file, mp3_file, "audio/mpeg")
+            result["s3_audio_url"] = f"{self.base_url}/{mp3_file}"
+            result["length_bytes"] = os.path.getsize(mp3_file)
 
-                thumb_url = info.get("thumbnail")
-                if thumb_url:
-                    self._upload_thumbnail(thumb_url, img_file)
-                    metadata["s3_image_url"] = f"{self.base_url}/{img_file}"
+            thumb_url = result.get("thumbnail_url")
+            if not thumb_url:
+                try:
+                    thumb_url = self.yt_client.get_video_info(video_url).get(
+                        "thumbnail"
+                    )
+                except Exception as e:
+                    logger.warning(
+                        f"[{self.thero_name}] Could not fetch thumbnail URL for {video_id}: {e}"
+                    )
+            if thumb_url:
+                self._upload_thumbnail(thumb_url, img_file)
+                result["s3_image_url"] = f"{self.base_url}/{img_file}"
 
-            return metadata
+            return result
 
         finally:
             for f in [raw_file, mp3_file, img_file]:
                 if f and os.path.exists(f):
                     os.remove(f)
+
+    def process(self, video_url, is_whitelisted=False):
+        metadata = self.discover(video_url, is_whitelisted=is_whitelisted)
+        if metadata.get("title_match") is False:
+            return metadata
+        return self.enrich_and_download(metadata)
 
     def _generate_ai_metadata(self, video_id, video_url):
         cached = self.ai_manager.get_cached_response(video_id)
