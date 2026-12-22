@@ -236,6 +236,9 @@ class PodcastSync:
                 metadata = self.video_processor.discover(
                     item["url"], is_whitelisted=is_whitelisted
                 )
+                if metadata is None:
+                    processed_ids.add(vid_id)
+                    continue
                 self.db.upsert_episode(self.thero_id, metadata)
                 processed_ids.add(vid_id)
                 discovered += 1
@@ -411,9 +414,9 @@ class PodcastSync:
         )
 
         for metadata in episodes:
-            if not self.rate_limiter.can_ai_call_periodic()[0]:
+            if not self._is_ai_allowed():
                 logger.info(
-                    f"[{self.thero_name}] AI rate limit hit, pausing alignment."
+                    f"[{self.thero_name}] AI limit reached, pausing alignment."
                 )
                 break
 

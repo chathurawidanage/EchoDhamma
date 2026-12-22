@@ -56,8 +56,8 @@ def _run_sync():
     global _current_task
     try:
         logger.info("Starting scheduled sync...")
-        run_chapter_alignment_workflow()
         run_sync_workflow()
+        run_chapter_alignment_workflow()
         run_rss_update_workflow()
         logger.info("Scheduled sync completed.")
     except Exception as e:

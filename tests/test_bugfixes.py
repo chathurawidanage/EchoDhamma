@@ -1,0 +1,240 @@
+import datetime
+import uuid
+from unittest.mock import MagicMock, patch
+
+import pytest
+from sqlalchemy import delete
+
+from echodhamma.core.sync import PodcastSync
+from echodhamma.services.ai_manager import AIGenerationError
+from echodhamma.services.database import (
+    DatabaseManager,
+    ai_cache_table,
+    episode_transcripts_table,
+    episodes_table,
+    podcast_sync_state_table,
+)
+from echodhamma.services.video_processor import VideoProcessor
+
+
+@pytest.fixture
+def db_and_thero():
+    db = DatabaseManager()
+    thero_id = f"__test_bugfix_{uuid.uuid4().hex[:12]}"
+    try:
+        yield db, thero_id
+    finally:
+        with db.engine.begin() as conn:
+            for table in (
+                episodes_table,
+                episode_transcripts_table,
+                ai_cache_table,
+                podcast_sync_state_table,
+            ):
+                conn.execute(delete(table).where(table.c.thero_id == thero_id))
+
+
+def _cfg(thero_id: str) -> dict:
+    return {
+        "id": thero_id,
+        "name": "Test Thero",
+        "rss_filename": "podcast.xml",
+        "blocklist": [],
+        "whitelisted": [],
+        "known_series": [],
+        "sync_config": {"max_videos_per_day": 10, "max_ai_calls_per_day": 2},
+        "ai_config": {"enabled": True, "chapters": True},
+        "s3": {
+            "endpoint_env": "TEST_S3_ENDPOINT",
+            "bucket_env": "TEST_S3_BUCKET",
+            "access_key_env": "TEST_S3_ACCESS_KEY",
+            "secret_key_env": "TEST_S3_SECRET_KEY",
+        },
+        "podcast": {
+            "title": "Test",
+            "description": "Test",
+            "link": "https://example.com",
+            "author": "Test",
+            "language": "si",
+            "category": "Religion & Spirituality",
+            "image_url": "cover.jpg",
+            "explicit": "no",
+            "email": "test@example.com",
+            "description_template": "<p>{original_title}</p>",
+        },
+    }
+
+
+def test_needs_rss_refresh_ignores_non_rss_updates(db_and_thero):
+    db, thero_id = db_and_thero
+    old_rfc = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
+    ).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+    db.upsert_episode(
+        thero_id,
+        {
+            "id": "ep_live",
+            "title": "Live Episode",
+            "original_url": "https://www.youtube.com/watch?v=ep_live",
+            "s3_audio_url": "https://cdn.example.com/ep_live.mp3",
+            "pub_date": old_rfc,
+            "length_bytes": 1000,
+            "duration": 600,
+            "title_match": True,
+            "ai_response": {
+                "podcast_friendly": True,
+                "chapters": [{"start_time": "00:00:00", "title": "Intro"}],
+            },
+        },
+    )
+    db.record_rss_built(thero_id)
+    assert db.needs_rss_refresh(thero_id) is False
+
+    # Non-matching video should NOT trigger RSS refresh
+    db.upsert_episode(
+        thero_id,
+        {
+            "id": "ep_mismatch",
+            "title": "Other Monk",
+            "original_url": "https://www.youtube.com/watch?v=ep_mismatch",
+            "s3_audio_url": None,
+            "pub_date": old_rfc,
+            "title_match": False,
+        },
+    )
+    assert db.needs_rss_refresh(thero_id) is False
+
+    # Pending Stage-1 matched video (no audio yet) should NOT trigger RSS refresh
+    db.upsert_episode(
+        thero_id,
+        {
+            "id": "ep_pending",
+            "title": "Pending Audio",
+            "original_url": "https://www.youtube.com/watch?v=ep_pending",
+            "s3_audio_url": None,
+            "pub_date": old_rfc,
+            "title_match": True,
+        },
+    )
+    assert db.needs_rss_refresh(thero_id) is False
+
+    # Scheduling transcript retry on live episode should NOT bump updated_at / trigger RSS refresh
+    assert db.schedule_transcript_retry(thero_id, "ep_live") is not None
+    assert db.needs_rss_refresh(thero_id) is False
+
+    # Updating a published episode with aligned chapters SHOULD trigger RSS refresh
+    db.upsert_episode(
+        thero_id,
+        {
+            "id": "ep_live",
+            "title": "Live Episode",
+            "original_url": "https://www.youtube.com/watch?v=ep_live",
+            "s3_audio_url": "https://cdn.example.com/ep_live.mp3",
+            "pub_date": old_rfc,
+            "length_bytes": 1000,
+            "duration": 600,
+            "title_match": True,
+            "ai_response": {
+                "podcast_friendly": True,
+                "chapters": [{"start_time": "00:00:00", "title": "Intro"}],
+                "aligned_chapters": [{"start_time": "00:00:00", "title": "Intro"}],
+            },
+        },
+    )
+    assert db.needs_rss_refresh(thero_id) is True
+
+
+def test_discover_skips_live_and_upcoming():
+    mock_yt = MagicMock()
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+    vp = VideoProcessor(mock_yt, mock_s3, MagicMock(), ai_manager=None, config={"id": "t", "name": "T"})
+
+    mock_yt.get_video_info.return_value = {"id": "live1", "is_live": True, "live_status": "is_live"}
+    assert vp.discover("https://www.youtube.com/watch?v=live1") is None
+
+    mock_yt.get_video_info.return_value = {"id": "up1", "is_live": False, "live_status": "is_upcoming"}
+    assert vp.discover("https://www.youtube.com/watch?v=up1") is None
+
+
+def test_enrich_raises_on_empty_ai_and_checks_thumbnail_result(tmp_path):
+    mock_yt = MagicMock()
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+    mock_audio = MagicMock()
+
+    # 1. Empty AI response raises AIGenerationError instead of publishing un-enriched MP3
+    mock_ai = MagicMock()
+    mock_ai.get_cached_response.return_value = None
+    mock_ai.generate_metadata.return_value = None
+    vp = VideoProcessor(mock_yt, mock_s3, mock_audio, ai_manager=mock_ai, config={"id": "t", "name": "T"})
+    meta = {"id": "v1", "original_url": "https://www.youtube.com/watch?v=v1", "thumbnail_url": "https://img/v1.jpg"}
+    with pytest.raises(AIGenerationError):
+        vp.enrich_and_download(meta)
+    mock_yt.download_audio.assert_not_called()
+
+    # 2. Failed thumbnail upload leaves s3_image_url as None
+    mock_ai.generate_metadata.return_value = {"podcast_friendly": True}
+
+    def _create_mp3(raw, out_mp3):
+        with open(out_mp3, "wb") as f:
+            f.write(b"fake-mp3")
+
+    mock_audio.convert_to_mp3.side_effect = _create_mp3
+    mock_yt.download_audio.return_value = str(tmp_path / "v1_raw.webm")
+
+    with patch.object(vp, "_upload_thumbnail", return_value=False):
+        res = vp.enrich_and_download(meta)
+    assert res["s3_audio_url"] == "https://cdn.example.com/bucket/v1.mp3"
+    assert res.get("s3_image_url") is None
+
+
+def test_align_all_chapters_respects_daily_ai_limit(db_and_thero):
+    db, thero_id = db_and_thero
+    config = _cfg(thero_id)
+    now_date = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+    old_rfc = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
+    ).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+    db.upsert_episode(
+        thero_id,
+        {
+            "id": "ep_align_cap",
+            "title": "Ep",
+            "original_url": "https://www.youtube.com/watch?v=ep_align_cap",
+            "s3_audio_url": "https://cdn.example.com/ep_align_cap.mp3",
+            "pub_date": old_rfc,
+            "title_match": True,
+            "ai_response": {
+                "podcast_friendly": True,
+                "chapters": [{"start_time": "00:00:00", "title": "Intro"}],
+            },
+        },
+    )
+    # Daily AI limit exhausted (2/2), even though last_ai_call_time is None (periodic cooldown elapsed)
+    db.save_sync_state(
+        thero_id,
+        {
+            "videos_synced_today": 0,
+            "ai_calls_today": 2,
+            "last_sync_date": now_date,
+            "last_sync_time": None,
+            "last_ai_call_time": None,
+        },
+    )
+
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.YouTubeClient"
+    ), patch("echodhamma.core.sync.AIManager"):
+        ps = PodcastSync(config, db_manager=db)
+        ps._perform_alignment = MagicMock()
+        ps.align_all_chapters()
+        ps._perform_alignment.assert_not_called()

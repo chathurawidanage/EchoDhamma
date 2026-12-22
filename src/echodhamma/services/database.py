@@ -115,7 +115,6 @@ episodes_table = Table(
         DateTime(timezone=True),
         nullable=False,
         server_default=func.now(),
-        onupdate=func.now(),
     ),
 )
 
@@ -511,6 +510,8 @@ class DatabaseManager:
                 .where(
                     and_(
                         episodes_table.c.thero_id == thero_id,
+                        episodes_table.c.title_match.is_(True),
+                        episodes_table.c.s3_audio_url.is_not(None),
                         episodes_table.c.updated_at > last_built,
                     )
                 )
@@ -657,7 +658,6 @@ class DatabaseManager:
             .values(
                 transcript_status="available",
                 transcript_next_retry_at=None,
-                updated_at=func.now(),
             )
         )
         with self.engine.begin() as conn:
@@ -697,7 +697,6 @@ class DatabaseManager:
             .values(
                 transcript_status="available",
                 transcript_next_retry_at=None,
-                updated_at=func.now(),
             )
         )
         with self.engine.begin() as conn:
@@ -719,7 +718,6 @@ class DatabaseManager:
             .values(
                 transcript_status=status,
                 transcript_next_retry_at=None,
-                updated_at=func.now(),
             )
         )
         with self.engine.begin() as conn:
@@ -760,7 +758,6 @@ class DatabaseManager:
                         transcript_status="missing",
                         transcript_retry_count=retry_count + 1,
                         transcript_next_retry_at=next_retry,
-                        updated_at=func.now(),
                     )
                 )
                 return next_retry
@@ -776,7 +773,6 @@ class DatabaseManager:
                 .values(
                     transcript_status="missing",
                     transcript_next_retry_at=None,
-                    updated_at=func.now(),
                 )
             )
             return None

@@ -1,6 +1,7 @@
 import logging
 import os
 import requests
+from echodhamma.services.ai_manager import AIGenerationError
 from echodhamma.utils.date_utils import get_pub_date
 from echodhamma.utils.title_matcher import is_thero_in_content
 
@@ -27,6 +28,16 @@ class VideoProcessor:
         or downloading audio.
         """
         info = self.yt_client.get_video_info(video_url)
+
+        if info.get("is_live") or info.get("live_status") in (
+            "is_live",
+            "is_upcoming",
+        ):
+            logger.info(
+                f"[{self.thero_name}] Skipping {info.get('id')}: "
+                f"video is {info.get('live_status') or 'live'}."
+            )
+            return None
 
         metadata = {
             "id": info["id"],
@@ -76,6 +87,10 @@ class VideoProcessor:
                 result["ai_response"] = self._generate_ai_metadata(
                     video_id, video_url
                 )
+                if result["ai_response"] is None:
+                    raise AIGenerationError(
+                        f"AI returned empty metadata for {video_id}"
+                    )
 
             if (
                 result["ai_response"]
@@ -112,8 +127,7 @@ class VideoProcessor:
                     logger.warning(
                         f"[{self.thero_name}] Could not fetch thumbnail URL for {video_id}: {e}"
                     )
-            if thumb_url:
-                self._upload_thumbnail(thumb_url, img_file)
+            if thumb_url and self._upload_thumbnail(thumb_url, img_file):
                 result["s3_image_url"] = f"{self.base_url}/{img_file}"
 
             return result
@@ -125,7 +139,7 @@ class VideoProcessor:
 
     def process(self, video_url, is_whitelisted=False):
         metadata = self.discover(video_url, is_whitelisted=is_whitelisted)
-        if metadata.get("title_match") is False:
+        if metadata is None or metadata.get("title_match") is False:
             return metadata
         return self.enrich_and_download(metadata)
 
@@ -143,7 +157,7 @@ class VideoProcessor:
             return response
         return None
 
-    def _upload_thumbnail(self, thumb_url, img_file):
+    def _upload_thumbnail(self, thumb_url, img_file) -> bool:
         try:
             with requests.get(
                 thumb_url, stream=True, timeout=HTTP_REQUEST_TIMEOUT
@@ -153,5 +167,10 @@ class VideoProcessor:
                         for chunk in r.iter_content(1024):
                             f.write(chunk)
                     self.s3.upload_file(img_file, img_file, "image/jpeg")
+                    return True
+                logger.warning(
+                    f"[{self.thero_name}] Thumbnail download returned HTTP {r.status_code}"
+                )
         except Exception as e:
             logger.error(f"[{self.thero_name}] Thumbnail error: {e}")
+        return False
