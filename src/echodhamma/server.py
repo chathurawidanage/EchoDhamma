@@ -17,6 +17,22 @@ from echodhamma.services.minio_tracker import MinioTracker
 setup_logging()
 logger = logging.getLogger(__name__)
 
+
+class HealthCheckFilter(logging.Filter):
+    """Suppress noisy /health endpoint access logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        msg = record.getMessage()
+        return (
+            "GET /health" not in msg
+            and "HEAD /health" not in msg
+            and "/health " not in msg
+        )
+
+
+for _access_logger_name in ("gunicorn.access", "werkzeug"):
+    logging.getLogger(_access_logger_name).addFilter(HealthCheckFilter())
+
 sentry_sdk.init(
     dsn=os.getenv("SENTRY_DSN"),
     integrations=[FlaskIntegration()],
