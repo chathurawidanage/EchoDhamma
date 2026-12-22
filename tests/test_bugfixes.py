@@ -238,3 +238,87 @@ def test_align_all_chapters_respects_daily_ai_limit(db_and_thero):
         ps._perform_alignment = MagicMock()
         ps.align_all_chapters()
         ps._perform_alignment.assert_not_called()
+
+
+def test_blocklist_cleanup_and_unblock_redownload(db_and_thero):
+    db, thero_id = db_and_thero
+    old_rfc = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
+    ).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    aligned_ai = {
+        "podcast_friendly": True,
+        "chapters": [{"start_time": "00:00:00", "title": "Intro"}],
+        "aligned_chapters": [{"start_time": "00:00:00", "title": "Intro"}],
+    }
+
+    db.upsert_episode(
+        thero_id,
+        {
+            "id": "ep_blk",
+            "title": "Blockable Episode",
+            "original_url": "https://www.youtube.com/watch?v=ep_blk",
+            "s3_audio_url": "https://cdn.example.com/bucket/ep_blk.mp3",
+            "s3_image_url": "https://cdn.example.com/bucket/ep_blk.jpg",
+            "pub_date": old_rfc,
+            "length_bytes": 5000,
+            "duration": 600,
+            "title_match": True,
+            "ai_response": aligned_ai,
+        },
+    )
+    db.save_ai_cache(thero_id, "ep_blk", aligned_ai)
+    db.record_rss_built(thero_id)
+    assert db.needs_rss_refresh(thero_id) is False
+
+    config = _cfg(thero_id)
+    config["blocklist"] = ["ep_blk"]
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+    mock_yt = MagicMock()
+    mock_yt.get_channel_videos.return_value = []
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.YouTubeClient", return_value=mock_yt
+    ), patch("echodhamma.core.sync.AIManager"):
+        ps = PodcastSync(config, db_manager=db)
+        ps.sync()
+
+        deleted = [call.args[0] for call in mock_s3.delete_file.call_args_list]
+        assert deleted == ["ep_blk.mp3", "ep_blk.jpg", "ep_blk_chapters.json"]
+
+        ep = db.get_episode(thero_id, "ep_blk")
+        assert ep["s3_audio_url"] is None
+        assert ep["s3_image_url"] is None
+        assert ep["length_bytes"] == 0
+        assert db.needs_rss_refresh(thero_id) is True
+
+        # Second sync while still blocklisted does no deletes and no downloads
+        mock_s3.delete_file.reset_mock()
+        ps.video_processor.enrich_and_download = MagicMock()
+        ps.sync()
+        mock_s3.delete_file.assert_not_called()
+        ps.video_processor.enrich_and_download.assert_not_called()
+
+        # Unblock -> sync automatically re-downloads MP3 and restores chapters JSON
+        config["blocklist"] = []
+        ps_unblocked = PodcastSync(config, db_manager=db)
+
+        def _fake_enrich(meta):
+            out = dict(meta)
+            out["ai_response"] = aligned_ai
+            out["s3_audio_url"] = "https://cdn.example.com/bucket/ep_blk.mp3"
+            out["length_bytes"] = 5000
+            return out
+
+        ps_unblocked.video_processor.enrich_and_download = MagicMock(
+            side_effect=_fake_enrich
+        )
+        ps_unblocked.ai_manager.get_cached_response.return_value = aligned_ai
+        ps_unblocked.sync()
+
+        ps_unblocked.video_processor.enrich_and_download.assert_called_once()
+        uploaded = [call.args[1] for call in mock_s3.upload_file.call_args_list]
+        assert "ep_blk_chapters.json" in uploaded
+        rss_eps, _ = db.get_episodes_for_rss(thero_id, blocklist=set())
+        assert [e["id"] for e in rss_eps] == ["ep_blk"]

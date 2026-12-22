@@ -581,6 +581,55 @@ class DatabaseManager:
             rows = conn.execute(stmt).fetchall()
         return [self.row_to_metadata(r) for r in rows]
 
+    def get_blocklisted_episodes_with_media(
+        self,
+        thero_id: str,
+        blocklist: set[str] | list[str] | None,
+    ) -> list[dict[str, Any]]:
+        if not blocklist:
+            return []
+        stmt = select(episodes_table).where(
+            and_(
+                episodes_table.c.thero_id == thero_id,
+                episodes_table.c.video_id.in_(list(blocklist)),
+                or_(
+                    episodes_table.c.s3_audio_url.is_not(None),
+                    episodes_table.c.s3_image_url.is_not(None),
+                ),
+            )
+        )
+        with self.engine.connect() as conn:
+            rows = conn.execute(stmt).fetchall()
+        return [self.row_to_metadata(r) for r in rows]
+
+    def clear_episode_media(self, thero_id: str, video_id: str) -> None:
+        clear_ep = (
+            update(episodes_table)
+            .where(
+                and_(
+                    episodes_table.c.thero_id == thero_id,
+                    episodes_table.c.video_id == video_id,
+                )
+            )
+            .values(
+                s3_audio_url=None,
+                s3_image_url=None,
+                length_bytes=0,
+                updated_at=func.now(),
+            )
+        )
+        invalidate_rss = (
+            pg_insert(podcast_sync_state_table)
+            .values(thero_id=thero_id, last_rss_built_at=None)
+            .on_conflict_do_update(
+                index_elements=["thero_id"],
+                set_={"last_rss_built_at": None, "updated_at": func.now()},
+            )
+        )
+        with self.engine.begin() as conn:
+            conn.execute(clear_ep)
+            conn.execute(invalidate_rss)
+
     def get_episodes_needing_alignment(
         self, thero_id: str, max_missing_retries: int = 20
     ) -> list[dict[str, Any]]:

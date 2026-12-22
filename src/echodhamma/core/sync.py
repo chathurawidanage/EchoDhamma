@@ -264,6 +264,55 @@ class PodcastSync:
         )
         return discovered
 
+    def _upload_chapters_json(self, video_id: str, ai_resp: dict) -> bool:
+        formatted = self.feed_composer.format_chapters(ai_resp)
+        if not formatted:
+            return False
+        chapters_file = f"{video_id}_chapters.json"
+        with open(chapters_file, "w", encoding="utf-8") as f:
+            json.dump(formatted, f, indent=2, ensure_ascii=False)
+        try:
+            self.s3.upload_file(chapters_file, chapters_file, "application/json")
+        finally:
+            if os.path.exists(chapters_file):
+                os.remove(chapters_file)
+        return True
+
+    def _cleanup_blocklisted_media(self) -> int:
+        """
+        Deletes S3 media (.mp3, .jpg, _chapters.json) for blocklisted episodes
+        and clears their media URLs in PostgreSQL so unblocking later cleanly
+        re-downloads them.
+        """
+        to_clean = self.db.get_blocklisted_episodes_with_media(
+            self.thero_id, self.blocklist
+        )
+        cleaned = 0
+        for metadata in to_clean:
+            vid_id = metadata["id"]
+            try:
+                for key in (
+                    f"{vid_id}.mp3",
+                    f"{vid_id}.jpg",
+                    f"{vid_id}_chapters.json",
+                ):
+                    self.s3.delete_file(key)
+                self.db.clear_episode_media(self.thero_id, vid_id)
+                cleaned += 1
+                logger.info(
+                    f"[{self.thero_name}] Removed S3 media for blocklisted episode {vid_id}."
+                )
+            except Exception as e:
+                logger.error(
+                    f"[{self.thero_name}] Error cleaning blocklisted episode {vid_id}: {e}",
+                    exc_info=True,
+                )
+                with sentry_sdk.new_scope() as scope:
+                    scope.set_tag("video_id", vid_id)
+                    scope.set_tag("thero_id", self.thero_id)
+                    sentry_sdk.capture_exception(e)
+        return cleaned
+
     def _enrich_pending_episodes(self) -> int:
         """
         Stage 2: Process matched episodes awaiting AI enrichment and audio download
@@ -301,6 +350,12 @@ class PodcastSync:
                         thero=self.thero_id, reason="not_podcast_friendly"
                     ).inc()
                 else:
+                    if (
+                        updated.get("s3_audio_url")
+                        and updated.get("ai_response")
+                        and updated["ai_response"].get("aligned_chapters")
+                    ):
+                        self._upload_chapters_json(vid_id, updated["ai_response"])
                     self.rate_limiter.record_success()
                     success_counter.labels(thero=self.thero_id).inc()
             except Exception as e:
@@ -322,6 +377,7 @@ class PodcastSync:
         logger.info(f"[{self.thero_name}] Starting sync...")
 
         self._discover_new_videos()
+        self._cleanup_blocklisted_media()
         self._enrich_pending_episodes()
 
         logger.info(f"[{self.thero_name}] Sync complete.")
@@ -502,16 +558,7 @@ class PodcastSync:
                     self.ai_manager.cache_response(video_id, ai_resp)
                     self.db.upsert_episode(self.thero_id, metadata)
 
-                    formatted = self.feed_composer.format_chapters(ai_resp)
-                    if formatted:
-                        chapters_file = f"{video_id}_chapters.json"
-                        with open(chapters_file, "w", encoding="utf-8") as f:
-                            json.dump(formatted, f, indent=2, ensure_ascii=False)
-                        self.s3.upload_file(
-                            chapters_file, chapters_file, "application/json"
-                        )
-                        if os.path.exists(chapters_file):
-                            os.remove(chapters_file)
+                    self._upload_chapters_json(video_id, ai_resp)
 
                     logger.info(
                         f"[{self.thero_name}] Chapter alignment complete for {video_id}."

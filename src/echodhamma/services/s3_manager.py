@@ -116,3 +116,10 @@ class S3Manager:
         except ClientError as e:
             self.logger.error(f"Error downloading {key}: {e}")
             raise
+
+    def delete_file(self, key):
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=key)
+        except ClientError as e:
+            self.logger.error(f"Error deleting {key}: {e}")
+            raise
