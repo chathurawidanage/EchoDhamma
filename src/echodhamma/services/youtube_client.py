@@ -6,20 +6,26 @@ logger = logging.getLogger(__name__)
 
 
 class YouTubeClient:
-    def __init__(self, user_agent_client="android,ios,web_embedded"):
-        self.clients = [c.strip() for c in user_agent_client.split(",")]
+    def __init__(self, user_agent_client=None):
+        self.clients = (
+            [c.strip() for c in user_agent_client.split(",") if c.strip()]
+            if user_agent_client
+            else None
+        )
 
     def _get_base_opts(self):
-        return {
+        opts = {
             "quiet": True,
             "no_warnings": True,
-            "extractor_args": {
+            "js_runtimes": {"node": {}},
+        }
+        if self.clients:
+            opts["extractor_args"] = {
                 "youtube": {
                     "player_client": self.clients,
-                    "js_runtime": "node",
                 }
-            },
-        }
+            }
+        return opts
 
     def get_channel_videos(
         self,
