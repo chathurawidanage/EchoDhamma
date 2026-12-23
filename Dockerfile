@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 # Install system dependencies (ffmpeg is required for yt-dlp audio extraction)
 RUN apt-get update && \
