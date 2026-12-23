@@ -587,6 +587,7 @@ def test_app_level_youtube_rate_limit_allows_one_discovery_and_one_download_per_
         "title": "New Talk",
         "description": "",
         "duration": 100,
+        "thumbnail": f"https://img/{url.split('=')[-1]}.jpg",
         "is_live": False,
     }
 
@@ -596,6 +597,9 @@ def test_app_level_youtube_rate_limit_allows_one_discovery_and_one_download_per_
         mock_ai_cls.return_value.get_cached_response.side_effect = (
             lambda vid: db.get_ai_cache(thero_id, vid)
         )
+        mock_ai_cls.return_value.generate_metadata.return_value = {
+            "podcast_friendly": True
+        }
         ps = PodcastSync(_cfg(thero_id), db_manager=db, yt_rate_limiter=shared_rl)
         ps.audio.convert_to_mp3 = MagicMock(
             side_effect=lambda raw, out_mp3: open(out_mp3, "wb").write(b"fake")
