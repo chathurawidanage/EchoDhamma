@@ -37,6 +37,15 @@ class VideoProcessor:
                     f"[{self.thero_name}] Skipping upcoming premiere/live event {video_url}: {e}"
                 )
                 return None
+            if (
+                "private video" in msg
+                or "video unavailable" in msg
+                or "has been removed" in msg
+            ):
+                logger.warning(
+                    f"[{self.thero_name}] Skipping inaccessible video {video_url}: {e}"
+                )
+                return None
             raise
 
         if info.get("is_live") or info.get("live_status") in (

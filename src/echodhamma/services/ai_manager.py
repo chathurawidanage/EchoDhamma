@@ -56,7 +56,7 @@ class AIManager:
         http_options = types.HttpOptions(timeout=self.timeout_seconds * 1000)
         self.client = genai.Client(api_key=api_key, http_options=http_options)
 
-        self.model_name = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+        self.model_name = os.getenv("GEMINI_MODEL", "gemini-helium")
 
         # Initialize Prompt Service
 
@@ -89,8 +89,6 @@ class AIManager:
             schema = self.prompt_service.get_base_schema()
 
             ai_api_call_counter.labels(reason="metadata_generation").inc()
-            if self.rate_limiter:
-                self.rate_limiter.record_ai_call()
 
             response = self.client.models.generate_content(
                 model=self.model_name,
@@ -102,6 +100,9 @@ class AIManager:
                 ),
             )
 
+            if self.rate_limiter:
+                self.rate_limiter.record_ai_call()
+
             if response and response.text:
                 content = response.text.strip()
                 return self._clean_and_parse_json(content)
@@ -109,6 +110,8 @@ class AIManager:
         except Exception as e:
             err_msg = str(e).lower()
             if "429" in err_msg or "rate limit" in err_msg:
+                if self.rate_limiter:
+                    self.rate_limiter.record_ai_call()
                 raise AIRateLimitError(f"AI Rate limit reached: {e}")
             if "timeout" in err_msg or "timed out" in err_msg:
                 raise AITimeoutError(f"AI request timed out: {e}")
@@ -159,8 +162,6 @@ class AIManager:
             schema = self.prompt_service.get_alignment_schema()
 
             ai_api_call_counter.labels(reason="chapter_alignment").inc()
-            if self.rate_limiter:
-                self.rate_limiter.record_ai_call()
 
             response = self.client.models.generate_content(
                 model=self.model_name,
@@ -171,6 +172,9 @@ class AIManager:
                     temperature=0.0,
                 ),
             )
+
+            if self.rate_limiter:
+                self.rate_limiter.record_ai_call()
 
             if response and response.text:
                 content = response.text.strip()
@@ -185,6 +189,8 @@ class AIManager:
         except Exception as e:
             err_msg = str(e).lower()
             if "429" in err_msg or "rate limit" in err_msg:
+                if self.rate_limiter:
+                    self.rate_limiter.record_ai_call()
                 raise AIRateLimitError(f"AI Rate limit reached during alignment: {e}")
             if "timeout" in err_msg or "timed out" in err_msg:
                 raise AITimeoutError(f"AI alignment request timed out: {e}")

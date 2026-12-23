@@ -8,6 +8,7 @@ from dotenv import load_dotenv
 
 from echodhamma.utils.date_utils import get_safe_pub_date
 from echodhamma.services.ai_manager import (
+    AIGenerationError,
     AIManager,
 )
 from echodhamma.services.audio_processor import AudioProcessor
@@ -358,6 +359,19 @@ class PodcastSync:
                         self._upload_chapters_json(vid_id, updated["ai_response"])
                     self.rate_limiter.record_success()
                     success_counter.labels(thero=self.thero_id).inc()
+            except AIGenerationError as e:
+                ai_blocked = True
+                logger.error(
+                    f"[{self.thero_name}] AI error during enrichment for {vid_id} "
+                    f"(pausing uncached AI calls for this run): {e}",
+                    exc_info=True,
+                )
+                with sentry_sdk.new_scope() as scope:
+                    scope.set_tag("video_id", vid_id)
+                    scope.set_tag("thero_id", self.thero_id)
+                    sentry_sdk.capture_exception(e)
+
+                failure_counter.labels(thero=self.thero_id).inc()
             except Exception as e:
                 logger.error(
                     f"[{self.thero_name}] Error during enrichment for {vid_id}: {e}",
@@ -481,7 +495,11 @@ class PodcastSync:
 
             if ai_resp:
                 logger.info(f"[{self.thero_name}] Aligning chapters for {video_id}...")
-                self._perform_alignment(metadata, ai_resp)
+                if self._perform_alignment(metadata, ai_resp) is False:
+                    logger.info(
+                        f"[{self.thero_name}] AI error during alignment; pausing remaining alignments for this run."
+                    )
+                    break
 
     def _perform_alignment(self, metadata, ai_resp):
         transcript_path = None
@@ -546,6 +564,11 @@ class PodcastSync:
                     aligned_chapters = self.ai_manager.align_chapters(
                         video_id, ai_resp["chapters"], transcript_path
                     )
+                except AIGenerationError as e:
+                    logger.warning(
+                        f"[{self.thero_name}] Warning: Failed to align chapters for {video_id}: {e}"
+                    )
+                    return False
                 except Exception as e:
                     logger.warning(
                         f"[{self.thero_name}] Warning: Failed to align chapters for {video_id}: {e}"

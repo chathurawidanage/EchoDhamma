@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import delete
 
 from echodhamma.core.sync import PodcastSync
-from echodhamma.services.ai_manager import AIGenerationError
+from echodhamma.services.ai_manager import AIGenerationError, AIManager, AIRateLimitError
 from echodhamma.services.database import (
     DatabaseManager,
     ai_cache_table,
@@ -166,10 +166,20 @@ def test_discover_skips_live_and_upcoming():
     assert vp.discover("https://www.youtube.com/watch?v=MUHgDogMMJo") is None
 
     mock_yt.get_video_info.side_effect = DownloadError(
+        "ERROR: [youtube] oYietcRABLU: Private video. If the owner of this video has granted you access, please sign in."
+    )
+    assert vp.discover("https://www.youtube.com/watch?v=oYietcRABLU") is None
+
+    mock_yt.get_video_info.side_effect = DownloadError(
         "ERROR: [youtube] xyz: Video unavailable"
     )
+    assert vp.discover("https://www.youtube.com/watch?v=xyz") is None
+
+    mock_yt.get_video_info.side_effect = DownloadError(
+        "ERROR: [youtube] err: HTTP Error 500: Internal Server Error"
+    )
     with pytest.raises(DownloadError):
-        vp.discover("https://www.youtube.com/watch?v=xyz")
+        vp.discover("https://www.youtube.com/watch?v=err")
 
 
 def test_enrich_raises_on_empty_ai_and_checks_thumbnail_result(tmp_path):
@@ -335,3 +345,76 @@ def test_blocklist_cleanup_and_unblock_redownload(db_and_thero):
         assert "ep_blk_chapters.json" in uploaded
         rss_eps, _ = db.get_episodes_for_rss(thero_id, blocklist=set())
         assert [e["id"] for e in rss_eps] == ["ep_blk"]
+
+
+def test_ai_manager_does_not_record_call_on_503_or_504():
+    rl = MagicMock()
+    ai = AIManager(rate_limiter=rl, api_key="dummy-key")
+    ai.client = MagicMock()
+
+    # 503 UNAVAILABLE -> must NOT burn rate limiter cooldown/quota
+    ai.client.models.generate_content.side_effect = Exception("503 UNAVAILABLE")
+    with pytest.raises(AIGenerationError):
+        ai.generate_metadata("https://www.youtube.com/watch?v=abc")
+    rl.record_ai_call.assert_not_called()
+
+    # 504 DEADLINE_EXCEEDED -> must NOT burn rate limiter cooldown/quota
+    ai.client.models.generate_content.side_effect = Exception("504 DEADLINE_EXCEEDED")
+    with pytest.raises(AIGenerationError):
+        ai.generate_metadata("https://www.youtube.com/watch?v=abc")
+    rl.record_ai_call.assert_not_called()
+
+    # 429 -> MUST record so cooldown triggers
+    ai.client.models.generate_content.side_effect = Exception("429 RESOURCE_EXHAUSTED")
+    with pytest.raises(AIRateLimitError):
+        ai.generate_metadata("https://www.youtube.com/watch?v=abc")
+    assert rl.record_ai_call.call_count == 1
+
+    # 200 OK -> MUST record
+    rl.reset_mock()
+    resp = MagicMock()
+    resp.text = '{"podcast_friendly": true}'
+    ai.client.models.generate_content.side_effect = None
+    ai.client.models.generate_content.return_value = resp
+    result = ai.generate_metadata("https://www.youtube.com/watch?v=abc")
+    assert result == {"podcast_friendly": True}
+    assert rl.record_ai_call.call_count == 1
+
+
+def test_enrich_pauses_uncached_ai_calls_for_run_on_error(db_and_thero):
+    db, thero_id = db_and_thero
+    old_rfc = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
+    ).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+    for vid in ("ep_1", "ep_2"):
+        db.upsert_episode(
+            thero_id,
+            {
+                "id": vid,
+                "title": vid,
+                "original_url": f"https://www.youtube.com/watch?v={vid}",
+                "s3_audio_url": None,
+                "pub_date": old_rfc,
+                "title_match": True,
+            },
+        )
+
+    config = _cfg(thero_id)
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.YouTubeClient"
+    ), patch("echodhamma.core.sync.AIManager") as mock_ai_cls:
+        mock_ai = mock_ai_cls.return_value
+        mock_ai.get_cached_response.return_value = None
+        ps = PodcastSync(config, db_manager=db)
+        ps.video_processor.enrich_and_download = MagicMock(
+            side_effect=AIGenerationError("503 UNAVAILABLE")
+        )
+
+        ps._enrich_pending_episodes()
+        # Only 1 attempt made in this run even though 2 episodes are pending
+        assert ps.video_processor.enrich_and_download.call_count == 1
