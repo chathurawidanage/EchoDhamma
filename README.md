@@ -113,6 +113,14 @@ GEMINI_MODEL=gemini-3.8-flash        # Optional, defaults to gemini-3.8-flash
 GEMINI_TIMEOUT_SECONDS=180          # Optional, defaults to 180 seconds
 ```
 
+#### yt-dlp Configuration (optional)
+
+```env
+YTDLP_COOKIES_FILE=/app/cookies.txt  # Optional: path to a Netscape cookies.txt file for YouTube
+```
+
+By default, the client uses YouTube player clients that do not require a PO token (`tv`, `web_embedded`, `visionos`). If YouTube still blocks requests from your server IP (e.g. "Sign in to confirm you're not a bot"), export cookies from a logged-in browser session and mount them via `YTDLP_COOKIES_FILE`.
+
 ## Running Locally
 
 1. **Install Dependencies**:

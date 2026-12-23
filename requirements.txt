@@ -1,4 +1,4 @@
-yt-dlp[default]
+yt-dlp[default]==2026.8.19
 boto3
 python-dotenv
 requests

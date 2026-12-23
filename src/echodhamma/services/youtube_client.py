@@ -1,8 +1,14 @@
 import logging
+import os
 from itertools import zip_longest
 import yt_dlp
 
 logger = logging.getLogger(__name__)
+
+# Player clients that do not require a PO token for unauthenticated requests.
+# yt-dlp's default clients include `web`, which triggers YouTube's
+# "Sign in to confirm you're not a bot" challenge on datacenter IPs.
+DEFAULT_PLAYER_CLIENTS = ("tv", "web_embedded", "visionos")
 
 
 class YouTubeClient:
@@ -10,7 +16,7 @@ class YouTubeClient:
         self.clients = (
             [c.strip() for c in user_agent_client.split(",") if c.strip()]
             if user_agent_client
-            else None
+            else list(DEFAULT_PLAYER_CLIENTS)
         )
 
     def _get_base_opts(self):
@@ -18,13 +24,15 @@ class YouTubeClient:
             "quiet": True,
             "no_warnings": True,
             "js_runtimes": {"node": {}},
-        }
-        if self.clients:
-            opts["extractor_args"] = {
+            "extractor_args": {
                 "youtube": {
                     "player_client": self.clients,
                 }
-            }
+            },
+        }
+        cookies_file = os.environ.get("YTDLP_COOKIES_FILE")
+        if cookies_file:
+            opts["cookiefile"] = cookies_file
         return opts
 
     def get_channel_videos(

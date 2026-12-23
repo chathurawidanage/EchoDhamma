@@ -418,3 +418,23 @@ def test_enrich_pauses_uncached_ai_calls_for_run_on_error(db_and_thero):
         ps._enrich_pending_episodes()
         # Only 1 attempt made in this run even though 2 episodes are pending
         assert ps.video_processor.enrich_and_download.call_count == 1
+
+
+def test_youtube_client_uses_po_token_free_clients_and_cookiefile(monkeypatch):
+    from echodhamma.services.youtube_client import YouTubeClient
+
+    monkeypatch.delenv("YTDLP_COOKIES_FILE", raising=False)
+    opts = YouTubeClient()._get_base_opts()
+    assert opts["extractor_args"]["youtube"]["player_client"] == [
+        "tv",
+        "web_embedded",
+        "visionos",
+    ]
+    assert opts["js_runtimes"] == {"node": {}}
+    assert "cookiefile" not in opts
+
+    opts = YouTubeClient("web,tv")._get_base_opts()
+    assert opts["extractor_args"]["youtube"]["player_client"] == ["web", "tv"]
+
+    monkeypatch.setenv("YTDLP_COOKIES_FILE", "/tmp/cookies.txt")
+    assert YouTubeClient()._get_base_opts()["cookiefile"] == "/tmp/cookies.txt"
