@@ -426,7 +426,9 @@ def test_youtube_client_uses_po_token_free_clients_and_cookiefile(monkeypatch):
     monkeypatch.delenv("YTDLP_COOKIES_FILE", raising=False)
     opts = YouTubeClient()._get_base_opts()
     assert opts["extractor_args"]["youtube"]["player_client"] == [
+        "mweb",
         "tv",
+        "web_safari",
         "web_embedded",
         "visionos",
     ]

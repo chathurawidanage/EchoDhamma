@@ -119,7 +119,9 @@ GEMINI_TIMEOUT_SECONDS=180          # Optional, defaults to 180 seconds
 YTDLP_COOKIES_FILE=/app/cookies.txt  # Optional: path to a Netscape cookies.txt file for YouTube
 ```
 
-By default, the client uses YouTube player clients that do not require a PO token (`tv`, `web_embedded`, `visionos`). If YouTube still blocks requests from your server IP (e.g. "Sign in to confirm you're not a bot"), export cookies from a logged-in browser session and mount them via `YTDLP_COOKIES_FILE`.
+The Docker image runs the [bgutil PO token provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) server on `127.0.0.1:4416`, and the `bgutil-ytdlp-pot-provider` yt-dlp plugin is installed via `requirements.txt`. yt-dlp uses it automatically for clients that need a PO token (`mweb`, `web_safari`), falling back to clients that do not (`tv`, `web_embedded`, `visionos`).
+
+A PO token alone may not bypass IP-based bot checks. If YouTube still blocks requests from your server IP (e.g. "Sign in to confirm you're not a bot"), export cookies from a logged-in browser session and mount them via `YTDLP_COOKIES_FILE`.
 
 ## Running Locally
 

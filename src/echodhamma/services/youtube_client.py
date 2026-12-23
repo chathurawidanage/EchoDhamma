@@ -5,10 +5,11 @@ import yt_dlp
 
 logger = logging.getLogger(__name__)
 
-# Player clients that do not require a PO token for unauthenticated requests.
-# yt-dlp's default clients include `web`, which triggers YouTube's
-# "Sign in to confirm you're not a bot" challenge on datacenter IPs.
-DEFAULT_PLAYER_CLIENTS = ("tv", "web_embedded", "visionos")
+# Clients ordered so token-capable clients are tried first when the bgutil PO
+# token provider is available, falling back to clients that do not require a PO
+# token. yt-dlp's default clients include `web`, which triggers YouTube's
+# "Sign in to confirm you're not a bot" challenge on flagged IPs.
+DEFAULT_PLAYER_CLIENTS = ("mweb", "tv", "web_safari", "web_embedded", "visionos")
 
 
 class YouTubeClient:
