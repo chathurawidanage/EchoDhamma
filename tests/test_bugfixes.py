@@ -180,12 +180,20 @@ def test_discover_skips_live_and_upcoming():
     mock_yt.get_video_info.side_effect = DownloadError(
         "ERROR: [youtube] oYietcRABLU: Private video. If the owner of this video has granted you access, please sign in."
     )
-    assert vp.discover("https://www.youtube.com/watch?v=oYietcRABLU") is None
+    priv = vp.discover("https://www.youtube.com/watch?v=oYietcRABLU")
+    assert priv is not None
+    assert priv["id"] == "oYietcRABLU"
+    assert priv["title_match"] is False
+    assert priv["inaccessible"] is True
 
     mock_yt.get_video_info.side_effect = DownloadError(
         "ERROR: [youtube] xyz: Video unavailable"
     )
-    assert vp.discover("https://www.youtube.com/watch?v=xyz") is None
+    unavail = vp.discover("https://www.youtube.com/watch?v=xyz")
+    assert unavail is not None
+    assert unavail["id"] == "xyz"
+    assert unavail["title_match"] is False
+    assert unavail["inaccessible"] is True
 
     mock_yt.get_video_info.side_effect = DownloadError(
         "ERROR: [youtube] err: HTTP Error 500: Internal Server Error"
@@ -685,3 +693,67 @@ def test_download_error_logged_as_single_line_without_traceback(db_and_thero, ca
         assert "\n" not in rec.getMessage()
         assert "cookies-from-browser" not in rec.getMessage()
         assert "Sign in to confirm you’re not a bot." in rec.getMessage()
+
+
+def test_workflow_runner_rotates_theros_round_robin():
+    from echodhamma.core.workflow_runner import WorkflowRunner
+
+    WorkflowRunner._rotation_offsets.clear()
+    runs = []
+
+    with patch(
+        "echodhamma.core.workflow_runner.os.path.exists", return_value=True
+    ), patch(
+        "echodhamma.core.workflow_runner.os.listdir",
+        return_value=["c_thero.json", "a_thero.json", "b_thero.json"],
+    ), patch(
+        "echodhamma.core.workflow_runner.load_thero_data",
+        side_effect=lambda p: {"id": p.split("/")[-1], "enabled": True},
+    ):
+        for _ in range(3):
+            seen = []
+            WorkflowRunner.run_for_all_theros(
+                lambda cfg: seen.append(cfg["id"]), action_name="Sync"
+            )
+            runs.append(seen)
+
+    assert runs == [
+        ["a_thero.json", "b_thero.json", "c_thero.json"],
+        ["b_thero.json", "c_thero.json", "a_thero.json"],
+        ["c_thero.json", "a_thero.json", "b_thero.json"],
+    ]
+
+
+def test_inaccessible_video_recorded_as_seen_in_db(db_and_thero):
+    from yt_dlp.utils import DownloadError
+
+    db, thero_id = db_and_thero
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+    mock_yt = MagicMock()
+    mock_yt.get_channel_videos.return_value = [
+        {"id": "priv123", "url": "https://www.youtube.com/watch?v=priv123"}
+    ]
+    mock_yt.get_video_info.side_effect = DownloadError(
+        "ERROR: [youtube] priv123: Private video."
+    )
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.YouTubeClient", return_value=mock_yt
+    ), patch("echodhamma.core.sync.AIManager"):
+        ps = PodcastSync(
+            _cfg(thero_id),
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
+        assert ps._discover_new_videos() == 1
+
+    ep = db.get_episode(thero_id, "priv123")
+    assert ep is not None
+    assert ep["title_match"] is False
+    assert ep["inaccessible"] is True
+    assert db.get_existing_video_ids_in(thero_id, ["priv123"]) == {"priv123"}
+    assert db.get_episodes_needing_enrichment(thero_id) == []

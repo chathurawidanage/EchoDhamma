@@ -1,5 +1,6 @@
 import logging
 import os
+from urllib.parse import parse_qs, urlparse
 import requests
 from yt_dlp.utils import DownloadError
 from echodhamma.services.ai_manager import AIGenerationError
@@ -8,6 +9,15 @@ from echodhamma.utils.title_matcher import is_thero_in_content
 
 logger = logging.getLogger(__name__)
 HTTP_REQUEST_TIMEOUT = 60
+
+
+def _extract_video_id(video_url: str) -> str | None:
+    parsed = urlparse(video_url)
+    v_values = parse_qs(parsed.query).get("v")
+    if v_values and v_values[0]:
+        return v_values[0]
+    parts = [p for p in parsed.path.split("/") if p]
+    return parts[-1] if parts else None
 
 
 class VideoProcessor:
@@ -50,8 +60,24 @@ class VideoProcessor:
                 or "has been removed" in msg
             ):
                 logger.warning(
-                    f"[{self.thero_name}] Skipping inaccessible video {video_url}: {e}"
+                    f"[{self.thero_name}] Recording inaccessible video {video_url}: {e}"
                 )
+                vid_id = _extract_video_id(video_url)
+                if vid_id:
+                    return {
+                        "id": vid_id,
+                        "title": "[Inaccessible Video]",
+                        "original_url": video_url,
+                        "s3_audio_url": None,
+                        "s3_image_url": None,
+                        "pub_date": get_pub_date({}),
+                        "length_bytes": 0,
+                        "duration": 0,
+                        "whitelisted": is_whitelisted,
+                        "title_match": False,
+                        "ai_response": None,
+                        "inaccessible": True,
+                    }
                 return None
             raise
 

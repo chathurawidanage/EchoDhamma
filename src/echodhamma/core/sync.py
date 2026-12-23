@@ -298,7 +298,11 @@ class PodcastSync:
                 self.db.upsert_episode(self.thero_id, metadata)
                 discovered += 1
 
-                if metadata.get("title_match") is False:
+                if metadata.get("inaccessible") is True:
+                    skipped_counter.labels(
+                        thero=self.thero_id, reason="inaccessible"
+                    ).inc()
+                elif metadata.get("title_match") is False:
                     skipped_counter.labels(
                         thero=self.thero_id, reason="title_mismatch"
                     ).inc()
