@@ -91,6 +91,15 @@ class YouTubeClient:
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(url, download=False)
                     entries = info.get("entries", [])
+            except yt_dlp.utils.DownloadError as e:
+                msg = str(e).splitlines()[0].strip() if str(e).strip() else type(e).__name__
+                marker = " Use --cookies-from-browser"
+                if marker in msg:
+                    msg = msg.split(marker, 1)[0].strip()
+                logger.error(
+                    f"Error fetching channel {url} (range {start}-{end}): {msg}"
+                )
+                break
             except Exception as e:
                 logger.error(
                     f"Error fetching channel {url} (range {start}-{end}): {e}",

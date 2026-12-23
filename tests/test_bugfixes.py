@@ -616,3 +616,72 @@ def test_app_level_youtube_rate_limit_allows_one_discovery_and_one_download_per_
             mock_yt.get_channel_videos.assert_not_called()
             mock_yt.get_video_info.assert_not_called()
             mock_yt.download_audio.assert_not_called()
+
+
+def test_download_error_logged_as_single_line_without_traceback(db_and_thero, caplog):
+    import logging
+    from yt_dlp.utils import DownloadError
+    from echodhamma.core.sync import _format_download_error
+
+    err = DownloadError(
+        "ERROR: [youtube] 2L67nzTpHiw: Sign in to confirm you’re not a bot. "
+        "Use --cookies-from-browser or --cookies for the authentication. "
+        "See https://github.com/yt-dlp/yt-dlp/wiki/FAQ\nextra line"
+    )
+    assert (
+        _format_download_error(err)
+        == "ERROR: [youtube] 2L67nzTpHiw: Sign in to confirm you’re not a bot."
+    )
+
+    db, thero_id = db_and_thero
+    old_rfc = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
+    ).strftime("%a, %d %b %Y %H:%M:%S +0000")
+    db.upsert_episode(
+        thero_id,
+        {
+            "id": "2L67nzTpHiw",
+            "title": "Test Ep",
+            "original_url": "https://www.youtube.com/watch?v=2L67nzTpHiw",
+            "s3_audio_url": None,
+            "pub_date": old_rfc,
+            "title_match": True,
+        },
+    )
+    db.save_ai_cache(thero_id, "2L67nzTpHiw", {"podcast_friendly": True})
+
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+    mock_yt = MagicMock()
+    mock_yt.get_channel_videos.return_value = [
+        {"id": "2L67nzTpHiw", "url": "https://www.youtube.com/watch?v=2L67nzTpHiw"}
+    ]
+    mock_yt.get_video_info.side_effect = err
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.YouTubeClient", return_value=mock_yt
+    ), patch("echodhamma.core.sync.AIManager") as mock_ai_cls:
+        mock_ai_cls.return_value.get_cached_response.side_effect = (
+            lambda vid: db.get_ai_cache(thero_id, vid)
+        )
+        ps = PodcastSync(
+            _cfg(thero_id),
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
+        ps.video_processor.enrich_and_download = MagicMock(side_effect=err)
+
+        with caplog.at_level(logging.ERROR, logger="echodhamma.core.sync"):
+            ps._discover_new_videos()
+            ps._enrich_pending_episodes()
+
+    err_records = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(err_records) == 2
+    for rec in err_records:
+        assert rec.exc_info is None
+        assert "\n" not in rec.getMessage()
+        assert "cookies-from-browser" not in rec.getMessage()
+        assert "Sign in to confirm you’re not a bot." in rec.getMessage()

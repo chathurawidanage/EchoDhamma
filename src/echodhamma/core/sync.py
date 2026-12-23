@@ -29,6 +29,7 @@ from echodhamma.services.transcript_service import (
     get_transcript_text,
 )
 from youtube_transcript_api import TranscriptsDisabled, NoTranscriptFound
+from yt_dlp.utils import DownloadError
 
 
 from echodhamma.services.youtube_client import YouTubeClient
@@ -55,6 +56,16 @@ _YOUTUBE_RATE_LIMIT_MARKERS = (
 def _is_youtube_rate_limit_error(exc: Exception) -> bool:
     msg = str(exc).lower()
     return any(marker in msg for marker in _YOUTUBE_RATE_LIMIT_MARKERS)
+
+
+def _format_download_error(exc: Exception) -> str:
+    """Format a yt-dlp DownloadError as a concise single-line message."""
+    lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+    msg = lines[0] if lines else type(exc).__name__
+    marker = " Use --cookies-from-browser"
+    if marker in msg:
+        msg = msg.split(marker, 1)[0].strip()
+    return msg
 
 
 class PodcastSync:
@@ -291,6 +302,21 @@ class PodcastSync:
                     skipped_counter.labels(
                         thero=self.thero_id, reason="title_mismatch"
                     ).inc()
+            except DownloadError as e:
+                logger.error(
+                    f"[{self.thero_name}] Error during discovery for {vid_id}: {_format_download_error(e)}"
+                )
+                with sentry_sdk.new_scope() as scope:
+                    scope.set_tag("video_id", vid_id)
+                    scope.set_tag("thero_id", self.thero_id)
+                    sentry_sdk.capture_exception(e)
+
+                failure_counter.labels(thero=self.thero_id).inc()
+                if _is_youtube_rate_limit_error(e):
+                    logger.warning(
+                        f"[{self.thero_name}] YouTube rate-limit / bot challenge hit during discovery; stopping discovery for this run."
+                    )
+                    break
             except Exception as e:
                 logger.error(
                     f"[{self.thero_name}] Error during discovery for {vid_id}: {e}",
@@ -427,6 +453,21 @@ class PodcastSync:
                     sentry_sdk.capture_exception(e)
 
                 failure_counter.labels(thero=self.thero_id).inc()
+            except DownloadError as e:
+                logger.error(
+                    f"[{self.thero_name}] Error during enrichment for {vid_id}: {_format_download_error(e)}"
+                )
+                with sentry_sdk.new_scope() as scope:
+                    scope.set_tag("video_id", vid_id)
+                    scope.set_tag("thero_id", self.thero_id)
+                    sentry_sdk.capture_exception(e)
+
+                failure_counter.labels(thero=self.thero_id).inc()
+                if _is_youtube_rate_limit_error(e):
+                    logger.warning(
+                        f"[{self.thero_name}] YouTube rate-limit / bot challenge hit during enrichment; stopping enrichment for this run."
+                    )
+                    break
             except Exception as e:
                 logger.error(
                     f"[{self.thero_name}] Error during enrichment for {vid_id}: {e}",
