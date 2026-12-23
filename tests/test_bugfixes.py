@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy import delete
 
+from echodhamma.core.rate_limiter import YouTubeRateLimiter
 from echodhamma.core.sync import PodcastSync
 from echodhamma.services.ai_manager import AIGenerationError, AIManager, AIRateLimitError
 from echodhamma.services.database import (
@@ -32,6 +33,17 @@ def db_and_thero():
                 podcast_sync_state_table,
             ):
                 conn.execute(delete(table).where(table.c.thero_id == thero_id))
+            conn.execute(
+                delete(podcast_sync_state_table).where(
+                    podcast_sync_state_table.c.thero_id.in_(
+                        (
+                            f"__test_yt_{thero_id}",
+                            f"__test_yt_{thero_id}:discovery",
+                            f"__test_yt_{thero_id}:download",
+                        )
+                    )
+                )
+            )
 
 
 def _cfg(thero_id: str) -> dict:
@@ -257,7 +269,13 @@ def test_align_all_chapters_respects_daily_ai_limit(db_and_thero):
     with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
         "echodhamma.core.sync.YouTubeClient"
     ), patch("echodhamma.core.sync.AIManager"):
-        ps = PodcastSync(config, db_manager=db)
+        ps = PodcastSync(
+            config,
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
         ps._perform_alignment = MagicMock()
         ps.align_all_chapters()
         ps._perform_alignment.assert_not_called()
@@ -304,7 +322,13 @@ def test_blocklist_cleanup_and_unblock_redownload(db_and_thero):
     with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
         "echodhamma.core.sync.YouTubeClient", return_value=mock_yt
     ), patch("echodhamma.core.sync.AIManager"):
-        ps = PodcastSync(config, db_manager=db)
+        ps = PodcastSync(
+            config,
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
         ps.sync()
 
         deleted = [call.args[0] for call in mock_s3.delete_file.call_args_list]
@@ -325,7 +349,13 @@ def test_blocklist_cleanup_and_unblock_redownload(db_and_thero):
 
         # Unblock -> sync automatically re-downloads MP3 and restores chapters JSON
         config["blocklist"] = []
-        ps_unblocked = PodcastSync(config, db_manager=db)
+        ps_unblocked = PodcastSync(
+            config,
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
 
         def _fake_enrich(meta):
             out = dict(meta)
@@ -410,7 +440,13 @@ def test_enrich_pauses_uncached_ai_calls_for_run_on_error(db_and_thero):
     ), patch("echodhamma.core.sync.AIManager") as mock_ai_cls:
         mock_ai = mock_ai_cls.return_value
         mock_ai.get_cached_response.return_value = None
-        ps = PodcastSync(config, db_manager=db)
+        ps = PodcastSync(
+            config,
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
         ps.video_processor.enrich_and_download = MagicMock(
             side_effect=AIGenerationError("503 UNAVAILABLE")
         )
@@ -420,23 +456,159 @@ def test_enrich_pauses_uncached_ai_calls_for_run_on_error(db_and_thero):
         assert ps.video_processor.enrich_and_download.call_count == 1
 
 
-def test_youtube_client_uses_po_token_free_clients_and_cookiefile(monkeypatch):
+def test_youtube_client_default_opts():
     from echodhamma.services.youtube_client import YouTubeClient
 
-    monkeypatch.delenv("YTDLP_COOKIES_FILE", raising=False)
     opts = YouTubeClient()._get_base_opts()
     assert opts["extractor_args"]["youtube"]["player_client"] == [
-        "mweb",
-        "tv",
-        "web_safari",
+        "android",
+        "ios",
         "web_embedded",
-        "visionos",
     ]
-    assert opts["js_runtimes"] == {"node": {}}
-    assert "cookiefile" not in opts
+    assert opts["extractor_args"]["youtube"]["js_runtime"] == "node"
 
     opts = YouTubeClient("web,tv")._get_base_opts()
     assert opts["extractor_args"]["youtube"]["player_client"] == ["web", "tv"]
 
-    monkeypatch.setenv("YTDLP_COOKIES_FILE", "/tmp/cookies.txt")
-    assert YouTubeClient()._get_base_opts()["cookiefile"] == "/tmp/cookies.txt"
+
+def test_youtube_rate_limiter_persists_across_instances(db_and_thero):
+    db, thero_id = db_and_thero
+    state_key = f"__test_yt_{thero_id}"
+
+    rl1 = YouTubeRateLimiter(db, min_interval_seconds=3600, state_key=state_key)
+    assert rl1.can_discover() == (True, 0)
+    assert rl1.can_download() == (True, 0)
+
+    # Recording a discovery blocks discovery across instances, but download stays allowed
+    rl1.record_discovery()
+    rl2 = YouTubeRateLimiter(db, min_interval_seconds=3600, state_key=state_key)
+    can_disc, wait_disc = rl2.can_discover()
+    assert can_disc is False
+    assert 55 <= wait_disc <= 61
+    assert rl2.can_download() == (True, 0)
+
+    # Recording a download blocks download independently across instances
+    rl2.record_download()
+    rl3 = YouTubeRateLimiter(db, min_interval_seconds=3600, state_key=state_key)
+    can_dl, wait_dl = rl3.can_download()
+    assert can_dl is False
+    assert 55 <= wait_dl <= 61
+
+    # Simulate an old discovery from 61 minutes ago -> discovery allowed, download still blocked
+    old_time = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=61)
+    ).isoformat()
+    disc_key = f"{state_key}:discovery"
+    state = db.load_sync_state(disc_key)
+    state["last_sync_time"] = old_time
+    db.save_sync_state(disc_key, state)
+    assert rl3.can_discover() == (True, 0)
+    assert rl3.can_download()[0] is False
+
+
+def test_app_level_youtube_rate_limit_caps_discovery_across_theros(db_and_thero):
+    db, thero_id = db_and_thero
+    state_key = f"__test_yt_{thero_id}"
+    shared_rl = YouTubeRateLimiter(db, min_interval_seconds=3600, state_key=state_key)
+
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+
+    mock_yt_a = MagicMock()
+    mock_yt_a.get_channel_videos.return_value = [
+        {"id": f"v{i}", "url": f"https://www.youtube.com/watch?v=v{i}"}
+        for i in range(3)
+    ]
+    mock_yt_a.get_video_info.side_effect = lambda url: {
+        "id": url.split("=")[-1],
+        "title": "Talk",
+        "description": "",
+        "duration": 100,
+        "is_live": False,
+    }
+
+    mock_yt_b = MagicMock()
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.AIManager"
+    ):
+        with patch("echodhamma.core.sync.YouTubeClient", return_value=mock_yt_a):
+            ps_a = PodcastSync(_cfg(thero_id), db_manager=db, yt_rate_limiter=shared_rl)
+            assert ps_a._discover_new_videos() == 1
+            assert mock_yt_a.get_video_info.call_count == 1
+
+        # Second thero sharing the same app-level limiter must skip discovery completely
+        with patch("echodhamma.core.sync.YouTubeClient", return_value=mock_yt_b):
+            ps_b = PodcastSync(_cfg(thero_id), db_manager=db, yt_rate_limiter=shared_rl)
+            assert ps_b._discover_new_videos() == 0
+            mock_yt_b.get_channel_videos.assert_not_called()
+            mock_yt_b.get_video_info.assert_not_called()
+
+
+def test_app_level_youtube_rate_limit_allows_one_discovery_and_one_download_per_hour(
+    db_and_thero, tmp_path
+):
+    db, thero_id = db_and_thero
+    state_key = f"__test_yt_{thero_id}"
+    shared_rl = YouTubeRateLimiter(db, min_interval_seconds=3600, state_key=state_key)
+    old_rfc = (
+        datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=14)
+    ).strftime("%a, %d %b %Y %H:%M:%S +0000")
+
+    for vid in ("ep_dl1", "ep_dl2"):
+        db.upsert_episode(
+            thero_id,
+            {
+                "id": vid,
+                "title": f"Pending {vid}",
+                "original_url": f"https://www.youtube.com/watch?v={vid}",
+                "s3_audio_url": None,
+                "pub_date": old_rfc,
+                "title_match": True,
+                "thumbnail_url": f"https://img/{vid}.jpg",
+            },
+        )
+        db.save_ai_cache(thero_id, vid, {"podcast_friendly": True})
+
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+    mock_yt = MagicMock()
+    mock_yt.download_audio.side_effect = lambda url, tmpl: str(
+        tmp_path / f"{url.split('=')[-1]}_raw.webm"
+    )
+    mock_yt.get_channel_videos.return_value = [
+        {"id": "v_new1", "url": "https://www.youtube.com/watch?v=v_new1"},
+        {"id": "v_new2", "url": "https://www.youtube.com/watch?v=v_new2"},
+    ]
+    mock_yt.get_video_info.side_effect = lambda url: {
+        "id": url.split("=")[-1],
+        "title": "New Talk",
+        "description": "",
+        "duration": 100,
+        "is_live": False,
+    }
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.YouTubeClient", return_value=mock_yt
+    ), patch("echodhamma.core.sync.AIManager") as mock_ai_cls:
+        mock_ai_cls.return_value.get_cached_response.side_effect = (
+            lambda vid: db.get_ai_cache(thero_id, vid)
+        )
+        ps = PodcastSync(_cfg(thero_id), db_manager=db, yt_rate_limiter=shared_rl)
+        ps.audio.convert_to_mp3 = MagicMock(
+            side_effect=lambda raw, out_mp3: open(out_mp3, "wb").write(b"fake")
+        )
+        with patch.object(ps.video_processor, "_upload_thumbnail", return_value=False):
+            # First sync in the hour runs BOTH 1 discovery AND 1 download
+            ps.sync()
+            assert mock_yt.get_video_info.call_count == 1
+            assert mock_yt.download_audio.call_count == 1
+
+            # Second sync within the same hour skips both discovery and download
+            mock_yt.reset_mock()
+            ps.sync()
+            mock_yt.get_channel_videos.assert_not_called()
+            mock_yt.get_video_info.assert_not_called()
+            mock_yt.download_audio.assert_not_called()

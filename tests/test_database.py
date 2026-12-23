@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import and_, delete, select, update
 from youtube_transcript_api import NoTranscriptFound
 
-from echodhamma.core.rate_limiter import RateLimiter
+from echodhamma.core.rate_limiter import RateLimiter, YouTubeRateLimiter
 from echodhamma.core.sync import PodcastSync
 from echodhamma.services.ai_manager import AIManager
 from echodhamma.services.database import (
@@ -33,6 +33,17 @@ def db_and_thero():
                 podcast_sync_state_table,
             ):
                 conn.execute(delete(table).where(table.c.thero_id == thero_id))
+            conn.execute(
+                delete(podcast_sync_state_table).where(
+                    podcast_sync_state_table.c.thero_id.in_(
+                        (
+                            f"__test_yt_{thero_id}",
+                            f"__test_yt_{thero_id}:discovery",
+                            f"__test_yt_{thero_id}:download",
+                        )
+                    )
+                )
+            )
 
 
 def _sample_thero_config(thero_id: str) -> dict:
@@ -247,7 +258,13 @@ def test_podcast_sync_refresh_rss_and_alignment_avoid_s3_reads(db_and_thero):
         mock_ai.align_chapters.return_value = [
             {"start_time": "00:00:00", "title": "Intro"}
         ]
-        ps = PodcastSync(config, db_manager=db)
+        ps = PodcastSync(
+            config,
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
 
         # Run alignment -> reads transcript from DB, writes aligned chapters JSON to S3
         ps.align_all_chapters()
@@ -417,7 +434,13 @@ def test_perform_alignment_schedules_backoff_on_missing_transcript(db_and_thero)
         "echodhamma.core.sync.get_transcript_text",
         side_effect=NoTranscriptFound("ep_missing_sub", ["si", "en"], {}),
     ):
-        ps = PodcastSync(config, db_manager=db)
+        ps = PodcastSync(
+            config,
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
         ps.align_all_chapters()
 
     # Episode should now be marked missing with retry_count=1 and future next_retry
@@ -517,7 +540,13 @@ def test_on_demand_id_lookup_and_sql_rss_filtering(db_and_thero):
     ), patch("echodhamma.core.sync.YouTubeClient"), patch(
         "echodhamma.core.sync.AIManager"
     ):
-        ps = PodcastSync(config, db_manager=db)
+        ps = PodcastSync(
+            config,
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
 
         # First build uploads and records last_rss_built_at
         ps.refresh_rss(force=False)
@@ -551,7 +580,13 @@ def test_sync_uses_chunked_existing_id_checker(db_and_thero):
     ), patch.object(
         db, "get_existing_video_ids", side_effect=AssertionError("Should not load all IDs")
     ):
-        ps = PodcastSync(config, db_manager=db)
+        ps = PodcastSync(
+            config,
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
         ps.sync()
 
     kwargs = mock_yt.get_channel_videos.call_args.kwargs
@@ -695,7 +730,13 @@ def test_two_stage_sync_discovers_while_ai_rate_limited(db_and_thero):
             thero_id, vid
         )
 
-        ps = PodcastSync(config, db_manager=db)
+        ps = PodcastSync(
+            config,
+            db_manager=db,
+            yt_rate_limiter=YouTubeRateLimiter(
+                db, min_interval_seconds=0, state_key=f"__test_yt_{thero_id}"
+            ),
+        )
         ps.video_processor.discover = MagicMock(side_effect=_discover_side_effect)
         ps.video_processor.enrich_and_download = MagicMock(
             side_effect=_enrich_side_effect

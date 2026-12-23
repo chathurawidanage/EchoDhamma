@@ -1,40 +1,25 @@
 import logging
-import os
 from itertools import zip_longest
 import yt_dlp
 
 logger = logging.getLogger(__name__)
 
-# Clients ordered so token-capable clients are tried first when the bgutil PO
-# token provider is available, falling back to clients that do not require a PO
-# token. yt-dlp's default clients include `web`, which triggers YouTube's
-# "Sign in to confirm you're not a bot" challenge on flagged IPs.
-DEFAULT_PLAYER_CLIENTS = ("mweb", "tv", "web_safari", "web_embedded", "visionos")
-
 
 class YouTubeClient:
-    def __init__(self, user_agent_client=None):
-        self.clients = (
-            [c.strip() for c in user_agent_client.split(",") if c.strip()]
-            if user_agent_client
-            else list(DEFAULT_PLAYER_CLIENTS)
-        )
+    def __init__(self, user_agent_client="android,ios,web_embedded"):
+        self.clients = [c.strip() for c in user_agent_client.split(",")]
 
     def _get_base_opts(self):
-        opts = {
+        return {
             "quiet": True,
             "no_warnings": True,
-            "js_runtimes": {"node": {}},
             "extractor_args": {
                 "youtube": {
                     "player_client": self.clients,
+                    "js_runtime": "node",
                 }
             },
         }
-        cookies_file = os.environ.get("YTDLP_COOKIES_FILE")
-        if cookies_file:
-            opts["cookiefile"] = cookies_file
-        return opts
 
     def get_channel_videos(
         self,

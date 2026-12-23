@@ -22,7 +22,7 @@ from echodhamma.core.metrics import (
     skipped_counter,
 )
 from echodhamma.services.notifier import Notifier
-from echodhamma.core.rate_limiter import RateLimiter
+from echodhamma.core.rate_limiter import RateLimiter, YouTubeRateLimiter
 from echodhamma.services.rss_generator import RSSGenerator
 from echodhamma.services.s3_manager import S3Manager
 from echodhamma.services.transcript_service import (
@@ -42,9 +42,23 @@ load_dotenv()
 DEFAULT_MAX_VIDEOS_PER_DAY = 999
 DEFAULT_MAX_AI_CALLS_PER_DAY = 10
 
+_YOUTUBE_RATE_LIMIT_MARKERS = (
+    "sign in to confirm you",
+    "not a bot",
+    "too many requests",
+    "http error 429",
+    "rate limit",
+    "quotaexceeded",
+)
+
+
+def _is_youtube_rate_limit_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in _YOUTUBE_RATE_LIMIT_MARKERS)
+
 
 class PodcastSync:
-    def __init__(self, thero_config, db_manager=None):
+    def __init__(self, thero_config, db_manager=None, yt_rate_limiter=None):
         self.config = thero_config
         self.thero_id = thero_config["id"]
         self.blocklist = set(thero_config.get("blocklist", []))
@@ -91,9 +105,19 @@ class PodcastSync:
             else None
         )
         self.yt_client = YouTubeClient()
+        self.yt_rate_limiter = (
+            yt_rate_limiter
+            if yt_rate_limiter is not None
+            else YouTubeRateLimiter(self.db)
+        )
 
         self.video_processor = VideoProcessor(
-            self.yt_client, self.s3, self.audio, self.ai_manager, self.config
+            self.yt_client,
+            self.s3,
+            self.audio,
+            self.ai_manager,
+            self.config,
+            yt_rate_limiter=self.yt_rate_limiter,
         )
         self.feed_composer = FeedComposer(self.config)
 
@@ -186,9 +210,16 @@ class PodcastSync:
 
     def _discover_new_videos(self) -> int:
         """
-        Stage 1: Always crawl YouTube and record discovered videos in PostgreSQL,
-        regardless of AI or video rate limits.
+        Stage 1: Crawl YouTube and record discovered videos in PostgreSQL,
+        respecting the application-level YouTube rate limiter.
         """
+        can_yt, wait_min = self.yt_rate_limiter.can_discover()
+        if not can_yt:
+            logger.info(
+                f"[{self.thero_name}] YouTube discovery rate limit active; waiting {wait_min} minutes before next discovery call. Skipping discovery."
+            )
+            return 0
+
         urls = self.config.get("youtube_channel_urls", []) or [
             self.config.get("youtube_channel_url")
         ]
@@ -227,21 +258,33 @@ class PodcastSync:
 
         discovered = 0
         processed_ids = set()
+        candidates = []
         for item in video_items:
             vid_id = item["id"]
             if vid_id in processed_ids:
                 continue
+            processed_ids.add(vid_id)
+            candidates.append(item)
+
+        for item in candidates:
+            vid_id = item["id"]
+            can_yt, wait_min = self.yt_rate_limiter.can_discover()
+            if not can_yt:
+                logger.info(
+                    f"[{self.thero_name}] YouTube discovery rate limit active; waiting {wait_min} minutes before next discovery call. Stopping discovery."
+                )
+                break
 
             try:
                 is_whitelisted = vid_id in whitelisted_ids
+                self.yt_rate_limiter.record_discovery()
                 metadata = self.video_processor.discover(
                     item["url"], is_whitelisted=is_whitelisted
                 )
+
                 if metadata is None:
-                    processed_ids.add(vid_id)
                     continue
                 self.db.upsert_episode(self.thero_id, metadata)
-                processed_ids.add(vid_id)
                 discovered += 1
 
                 if metadata.get("title_match") is False:
@@ -259,6 +302,11 @@ class PodcastSync:
                     sentry_sdk.capture_exception(e)
 
                 failure_counter.labels(thero=self.thero_id).inc()
+                if _is_youtube_rate_limit_error(e):
+                    logger.warning(
+                        f"[{self.thero_name}] YouTube rate-limit / bot challenge hit during discovery; stopping discovery for this run."
+                    )
+                    break
 
         logger.info(
             f"[{self.thero_name}] Discovery complete: {discovered} new videos recorded."
@@ -337,6 +385,13 @@ class PodcastSync:
                 if ai_blocked or not self._is_ai_allowed():
                     ai_blocked = True
                     continue
+
+            can_yt, wait_min = self.yt_rate_limiter.can_download()
+            if not can_yt:
+                logger.info(
+                    f"[{self.thero_name}] YouTube download rate limit active; waiting {wait_min} minutes before next download call. Stopping enrichment."
+                )
+                break
 
             try:
                 updated = self.video_processor.enrich_and_download(metadata)

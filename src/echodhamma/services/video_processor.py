@@ -12,13 +12,20 @@ HTTP_REQUEST_TIMEOUT = 60
 
 class VideoProcessor:
     def __init__(
-        self, youtube_client, s3_manager, audio_processor, ai_manager=None, config=None
+        self,
+        youtube_client,
+        s3_manager,
+        audio_processor,
+        ai_manager=None,
+        config=None,
+        yt_rate_limiter=None,
     ):
         self.yt_client = youtube_client
         self.s3 = s3_manager
         self.audio = audio_processor
         self.ai_manager = ai_manager
         self.config = config or {}
+        self.yt_rate_limiter = yt_rate_limiter
         self.thero_name = config.get("name", "Unknown")
         self.thero_id = config.get("id", "unknown")
         self.base_url = f"{self.s3.endpoint}/{self.s3.bucket}"
@@ -121,6 +128,8 @@ class VideoProcessor:
                 return result
 
             logger.info(f"[{self.thero_name}] Downloading audio: {video_id}")
+            if self.yt_rate_limiter:
+                self.yt_rate_limiter.record_download()
             raw_file = self.yt_client.download_audio(
                 video_url, f"{video_id}_raw.%(ext)s"
             )

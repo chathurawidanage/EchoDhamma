@@ -113,15 +113,13 @@ GEMINI_MODEL=gemini-3.8-flash        # Optional, defaults to gemini-3.8-flash
 GEMINI_TIMEOUT_SECONDS=180          # Optional, defaults to 180 seconds
 ```
 
-#### yt-dlp Configuration (optional)
+#### YouTube Rate Limiting (optional)
 
 ```env
-YTDLP_COOKIES_FILE=/app/cookies.txt  # Optional: path to a Netscape cookies.txt file for YouTube
+YOUTUBE_MIN_CALL_INTERVAL_SECONDS=3600  # Optional: minimum seconds between YouTube discovery/download calls across all theros (default: 3600 / 1 hour)
 ```
 
-The Docker image runs the [bgutil PO token provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) server on `127.0.0.1:4416`, and the `bgutil-ytdlp-pot-provider` yt-dlp plugin is installed via `requirements.txt`. yt-dlp uses it automatically for clients that need a PO token (`mweb`, `web_safari`), falling back to clients that do not (`tv`, `web_embedded`, `visionos`).
-
-A PO token alone may not bypass IP-based bot checks. If YouTube still blocks requests from your server IP (e.g. "Sign in to confirm you're not a bot"), export cookies from a logged-in browser session and mount them via `YTDLP_COOKIES_FILE`.
+YouTube discovery and audio download calls use separate application-level rate-limit buckets persisted in PostgreSQL (`YOUTUBE_MIN_CALL_INTERVAL_SECONDS`, defaulting to **1 discovery + 1 download call per hour** across all theros) so discovery and downloads progress independently.
 
 ## Running Locally
 
