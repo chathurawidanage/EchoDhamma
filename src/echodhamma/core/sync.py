@@ -236,6 +236,7 @@ class PodcastSync:
         ]
 
         chunk_size = self.sync_config.get("channel_chunk_size", 500)
+        post_backfill_chunk_size = self.sync_config.get("post_backfill_chunk_size", 50)
         consecutive_seen_threshold = self.sync_config.get(
             "consecutive_seen_threshold", 5
         )
@@ -247,6 +248,14 @@ class PodcastSync:
             ),
             chunk_size=chunk_size,
             consecutive_seen_threshold=consecutive_seen_threshold,
+            is_backfill_complete_checker=lambda url: self.db.is_channel_backfill_complete(
+                self.thero_id, url
+            ),
+            on_backfill_complete=lambda url: self.db.mark_channel_backfill_complete(
+                self.thero_id, url
+            ),
+            stop_when_candidates_found=True,
+            post_backfill_chunk_size=post_backfill_chunk_size,
         )
         whitelisted_ids = self._get_expanded_whitelist()
 
@@ -276,6 +285,13 @@ class PodcastSync:
                 continue
             processed_ids.add(vid_id)
             candidates.append(item)
+
+        if not candidates:
+            self.yt_rate_limiter.record_discovery()
+            logger.info(
+                f"[{self.thero_name}] Discovery complete: 0 new videos found."
+            )
+            return 0
 
         for item in candidates:
             vid_id = item["id"]

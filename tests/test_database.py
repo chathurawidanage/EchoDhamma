@@ -44,6 +44,13 @@ def db_and_thero():
                     )
                 )
             )
+            conn.execute(
+                delete(podcast_sync_state_table).where(
+                    podcast_sync_state_table.c.thero_id.like(
+                        f"__backfill__:{thero_id}:%"
+                    )
+                )
+            )
 
 
 def _sample_thero_config(thero_id: str) -> dict:

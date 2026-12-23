@@ -44,6 +44,13 @@ def db_and_thero():
                     )
                 )
             )
+            conn.execute(
+                delete(podcast_sync_state_table).where(
+                    podcast_sync_state_table.c.thero_id.like(
+                        f"__backfill__:{thero_id}:%"
+                    )
+                )
+            )
 
 
 def _cfg(thero_id: str) -> dict:
@@ -479,9 +486,16 @@ def test_youtube_client_default_opts():
     assert opts["extractor_args"]["youtube"]["player_client"] == ["web", "tv"]
 
 
-def test_youtube_rate_limiter_persists_across_instances(db_and_thero):
+def test_youtube_rate_limiter_persists_across_instances(db_and_thero, monkeypatch):
     db, thero_id = db_and_thero
     state_key = f"__test_yt_{thero_id}"
+
+    monkeypatch.delenv("YOUTUBE_DISCOVERY_INTERVAL_SECONDS", raising=False)
+    monkeypatch.delenv("YOUTUBE_DOWNLOAD_INTERVAL_SECONDS", raising=False)
+    monkeypatch.delenv("YOUTUBE_MIN_CALL_INTERVAL_SECONDS", raising=False)
+    defaults = YouTubeRateLimiter(db, state_key=state_key)
+    assert defaults.discovery_interval_seconds == 10800
+    assert defaults.download_interval_seconds == 3600
 
     rl1 = YouTubeRateLimiter(db, min_interval_seconds=3600, state_key=state_key)
     assert rl1.can_discover() == (True, 0)
@@ -757,3 +771,182 @@ def test_inaccessible_video_recorded_as_seen_in_db(db_and_thero):
     assert ep["inaccessible"] is True
     assert db.get_existing_video_ids_in(thero_id, ["priv123"]) == {"priv123"}
     assert db.get_episodes_needing_enrichment(thero_id) == []
+
+
+def test_empty_discovery_crawl_triggers_cooldown(db_and_thero):
+    db, thero_id = db_and_thero
+    state_key = f"__test_yt_{thero_id}"
+    rl = YouTubeRateLimiter(db, discovery_interval_seconds=10800, state_key=state_key)
+
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "https://cdn.example.com"
+    mock_s3.bucket = "bucket"
+    mock_yt = MagicMock()
+    mock_yt.get_channel_videos.return_value = []
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.YouTubeClient", return_value=mock_yt
+    ), patch("echodhamma.core.sync.AIManager"):
+        ps = PodcastSync(_cfg(thero_id), db_manager=db, yt_rate_limiter=rl)
+
+        assert ps._discover_new_videos() == 0
+        assert mock_yt.get_channel_videos.call_count == 1
+        assert rl.can_discover()[0] is False
+
+        # Second call within cooldown window must skip channel crawl entirely
+        assert ps._discover_new_videos() == 0
+        assert mock_yt.get_channel_videos.call_count == 1
+
+
+def test_channel_backfill_crawls_past_chunk1_until_complete(db_and_thero):
+    from echodhamma.services.youtube_client import YouTubeClient
+
+    db, thero_id = db_and_thero
+    channel_url = "https://www.youtube.com/@test/videos"
+    now_rfc = datetime.datetime.now(datetime.timezone.utc).strftime(
+        "%a, %d %b %Y %H:%M:%S +0000"
+    )
+
+    chunk1 = [{"id": f"seen_{i}"} for i in range(5)]
+    chunk2 = [{"id": "old1"}, {"id": "old2"}]
+    for item in chunk1:
+        db.upsert_episode(
+            thero_id,
+            {
+                "id": item["id"],
+                "title": item["id"],
+                "original_url": f"https://www.youtube.com/watch?v={item['id']}",
+                "s3_audio_url": None,
+                "pub_date": now_rfc,
+                "title_match": True,
+            },
+        )
+
+    def _fake_extract(url, download=False):
+        pass
+
+    calls = []
+
+    class _FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            start = self.opts["playliststart"]
+            end = self.opts["playlistend"]
+            calls.append((start, end))
+            if start == 1:
+                return {"entries": chunk1[:end]}
+            if start == 6:
+                return {"entries": chunk2}
+            return {"entries": []}
+
+    yt = YouTubeClient()
+    with patch("echodhamma.services.youtube_client.yt_dlp.YoutubeDL", _FakeYDL):
+        # 0. When Chunk 1 has unseen videos and stop_when_candidates_found=True, Chunk 2 is NOT fetched
+        partial_chunk1 = chunk1
+        chunk1 = [{"id": "new_top"}] + partial_chunk1[:4]
+        calls.clear()
+        found = yt.get_channel_videos(
+            [channel_url],
+            existing_ids_checker=lambda ids: db.get_existing_video_ids_in(
+                thero_id, ids
+            ),
+            chunk_size=5,
+            consecutive_seen_threshold=5,
+            is_backfill_complete_checker=lambda u: db.is_channel_backfill_complete(
+                thero_id, u
+            ),
+            on_backfill_complete=lambda u: db.mark_channel_backfill_complete(
+                thero_id, u
+            ),
+            stop_when_candidates_found=True,
+            post_backfill_chunk_size=2,
+        )
+        assert [i["id"] for i in found] == ["new_top"]
+        assert calls == [(1, 5)]
+        assert db.is_channel_backfill_complete(thero_id, channel_url) is False
+        chunk1 = partial_chunk1
+
+        # 1. Before backfill is complete, crawls past Chunk 1 even though all 5 are seen
+        calls.clear()
+        found = yt.get_channel_videos(
+            [channel_url],
+            existing_ids_checker=lambda ids: db.get_existing_video_ids_in(
+                thero_id, ids
+            ),
+            chunk_size=5,
+            consecutive_seen_threshold=5,
+            is_backfill_complete_checker=lambda u: db.is_channel_backfill_complete(
+                thero_id, u
+            ),
+            on_backfill_complete=lambda u: db.mark_channel_backfill_complete(
+                thero_id, u
+            ),
+            stop_when_candidates_found=True,
+            post_backfill_chunk_size=2,
+        )
+        assert [i["id"] for i in found] == ["old1", "old2"]
+        assert calls == [(1, 5), (6, 10)]
+        assert db.is_channel_backfill_complete(thero_id, channel_url) is False
+
+        # 2. Once old1/old2 are recorded in DB, next full crawl auto-marks backfill complete
+        for item in chunk2:
+            db.upsert_episode(
+                thero_id,
+                {
+                    "id": item["id"],
+                    "title": item["id"],
+                    "original_url": f"https://www.youtube.com/watch?v={item['id']}",
+                    "s3_audio_url": None,
+                    "pub_date": now_rfc,
+                    "title_match": True,
+                },
+            )
+        calls.clear()
+        found = yt.get_channel_videos(
+            [channel_url],
+            existing_ids_checker=lambda ids: db.get_existing_video_ids_in(
+                thero_id, ids
+            ),
+            chunk_size=5,
+            consecutive_seen_threshold=5,
+            is_backfill_complete_checker=lambda u: db.is_channel_backfill_complete(
+                thero_id, u
+            ),
+            on_backfill_complete=lambda u: db.mark_channel_backfill_complete(
+                thero_id, u
+            ),
+            stop_when_candidates_found=True,
+            post_backfill_chunk_size=2,
+        )
+        assert found == []
+        assert calls == [(1, 5), (6, 10)]
+        assert db.is_channel_backfill_complete(thero_id, channel_url) is True
+
+        # 3. After backfill is complete, routine crawls use post_backfill_chunk_size and stop after Chunk 1
+        calls.clear()
+        found = yt.get_channel_videos(
+            [channel_url],
+            existing_ids_checker=lambda ids: db.get_existing_video_ids_in(
+                thero_id, ids
+            ),
+            chunk_size=5,
+            consecutive_seen_threshold=2,
+            is_backfill_complete_checker=lambda u: db.is_channel_backfill_complete(
+                thero_id, u
+            ),
+            on_backfill_complete=lambda u: db.mark_channel_backfill_complete(
+                thero_id, u
+            ),
+            stop_when_candidates_found=True,
+            post_backfill_chunk_size=2,
+        )
+        assert found == []
+        assert calls == [(1, 2)]

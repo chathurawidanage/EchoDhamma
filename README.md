@@ -116,10 +116,11 @@ GEMINI_TIMEOUT_SECONDS=180          # Optional, defaults to 180 seconds
 #### YouTube Rate Limiting (optional)
 
 ```env
-YOUTUBE_MIN_CALL_INTERVAL_SECONDS=3600  # Optional: minimum seconds between YouTube discovery/download calls across all theros (default: 3600 / 1 hour)
+YOUTUBE_DISCOVERY_INTERVAL_SECONDS=10800  # Optional: minimum seconds between YouTube discovery calls across all theros (default: 10800 / 3 hours)
+YOUTUBE_DOWNLOAD_INTERVAL_SECONDS=3600    # Optional: minimum seconds between YouTube download calls across all theros (default: 3600 / 1 hour)
 ```
 
-YouTube discovery and audio download calls use separate application-level rate-limit buckets persisted in PostgreSQL (`YOUTUBE_MIN_CALL_INTERVAL_SECONDS`, defaulting to **1 discovery + 1 download call per hour** across all theros) so discovery and downloads progress independently.
+YouTube discovery and audio download calls use separate application-level rate-limit buckets persisted in PostgreSQL (defaulting to **1 discovery call every 3 hours + 1 download call per hour** across all theros) so discovery and downloads progress independently.
 
 ## Running Locally
 

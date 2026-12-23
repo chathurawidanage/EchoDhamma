@@ -917,3 +917,25 @@ class DatabaseManager:
         )
         with self.engine.begin() as conn:
             conn.execute(stmt)
+
+    @staticmethod
+    def _backfill_state_key(thero_id: str, channel_url: str) -> str:
+        return f"__backfill__:{thero_id}:{channel_url}"
+
+    def is_channel_backfill_complete(self, thero_id: str, channel_url: str) -> bool:
+        state = self.load_sync_state(self._backfill_state_key(thero_id, channel_url))
+        return state.get("last_sync_date") == "complete"
+
+    def mark_channel_backfill_complete(self, thero_id: str, channel_url: str) -> None:
+        self.save_sync_state(
+            self._backfill_state_key(thero_id, channel_url),
+            {
+                "videos_synced_today": 0,
+                "ai_calls_today": 0,
+                "last_sync_date": "complete",
+                "last_sync_time": datetime.datetime.now(
+                    datetime.timezone.utc
+                ).isoformat(),
+                "last_ai_call_time": None,
+            },
+        )

@@ -2,38 +2,63 @@ import datetime
 import os
 
 APP_YOUTUBE_RATE_LIMIT_KEY = "__app_youtube_rate_limit__"
-DEFAULT_YOUTUBE_MIN_CALL_INTERVAL_SECONDS = 3600
+DEFAULT_YOUTUBE_DISCOVERY_INTERVAL_SECONDS = 10800  # 3 hours
+DEFAULT_YOUTUBE_DOWNLOAD_INTERVAL_SECONDS = 3600  # 1 hour
 
 
 class YouTubeRateLimiter:
     """Application-level rate limiter for YouTube discovery and download calls.
 
     Persists state in PostgreSQL under separate shared keys for discovery and
-    download so all theros share an independent minimum interval (default:
-    1 discovery call + 1 download call per hour).
+    download so all theros share independent minimum intervals (defaults:
+    1 discovery call every 3 hours + 1 download call per hour).
     """
 
     def __init__(
         self,
         db_manager,
         min_interval_seconds: int | None = None,
+        discovery_interval_seconds: int | None = None,
+        download_interval_seconds: int | None = None,
         state_key: str = APP_YOUTUBE_RATE_LIMIT_KEY,
     ):
         self.db = db_manager
         self.state_key = state_key
         self._discovery_key = f"{state_key}:discovery"
         self._download_key = f"{state_key}:download"
-        if min_interval_seconds is None:
-            min_interval_seconds = int(
-                os.getenv(
-                    "YOUTUBE_MIN_CALL_INTERVAL_SECONDS",
-                    str(DEFAULT_YOUTUBE_MIN_CALL_INTERVAL_SECONDS),
-                )
-            )
-        self.min_interval_seconds = int(min_interval_seconds)
 
-    def _can_call(self, key: str) -> tuple[bool, int]:
-        if self.min_interval_seconds <= 0:
+        if discovery_interval_seconds is None:
+            if min_interval_seconds is not None:
+                discovery_interval_seconds = min_interval_seconds
+            else:
+                discovery_interval_seconds = int(
+                    os.getenv(
+                        "YOUTUBE_DISCOVERY_INTERVAL_SECONDS",
+                        os.getenv(
+                            "YOUTUBE_MIN_CALL_INTERVAL_SECONDS",
+                            str(DEFAULT_YOUTUBE_DISCOVERY_INTERVAL_SECONDS),
+                        ),
+                    )
+                )
+        if download_interval_seconds is None:
+            if min_interval_seconds is not None:
+                download_interval_seconds = min_interval_seconds
+            else:
+                download_interval_seconds = int(
+                    os.getenv(
+                        "YOUTUBE_DOWNLOAD_INTERVAL_SECONDS",
+                        os.getenv(
+                            "YOUTUBE_MIN_CALL_INTERVAL_SECONDS",
+                            str(DEFAULT_YOUTUBE_DOWNLOAD_INTERVAL_SECONDS),
+                        ),
+                    )
+                )
+
+        self.discovery_interval_seconds = int(discovery_interval_seconds)
+        self.download_interval_seconds = int(download_interval_seconds)
+
+    def _can_call(self, key: str, interval_seconds: int) -> tuple[bool, int]:
+        if interval_seconds <= 0:
             return True, 0
         state = self.db.load_sync_state(key)
         last_iso = state.get("last_sync_time")
@@ -45,9 +70,9 @@ class YouTubeRateLimiter:
         elapsed = (
             datetime.datetime.now(datetime.timezone.utc) - last_time
         ).total_seconds()
-        if elapsed >= self.min_interval_seconds:
+        if elapsed >= interval_seconds:
             return True, 0
-        wait_min = int((self.min_interval_seconds - elapsed) / 60) + 1
+        wait_min = int((interval_seconds - elapsed) / 60) + 1
         return False, wait_min
 
     def _record_call(self, key: str) -> None:
@@ -63,7 +88,7 @@ class YouTubeRateLimiter:
 
     def can_discover(self) -> tuple[bool, int]:
         """Return ``(True, 0)`` if a YouTube discovery call is allowed."""
-        return self._can_call(self._discovery_key)
+        return self._can_call(self._discovery_key, self.discovery_interval_seconds)
 
     def record_discovery(self) -> None:
         """Record a YouTube discovery call in PostgreSQL."""
@@ -71,7 +96,7 @@ class YouTubeRateLimiter:
 
     def can_download(self) -> tuple[bool, int]:
         """Return ``(True, 0)`` if a YouTube download call is allowed."""
-        return self._can_call(self._download_key)
+        return self._can_call(self._download_key, self.download_interval_seconds)
 
     def record_download(self) -> None:
         """Record a YouTube download call in PostgreSQL."""

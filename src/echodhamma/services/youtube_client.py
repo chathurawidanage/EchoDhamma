@@ -29,12 +29,17 @@ class YouTubeClient:
         chunk_size=500,
         consecutive_seen_threshold=5,
         max_chunks=50,
+        is_backfill_complete_checker=None,
+        on_backfill_complete=None,
+        stop_when_candidates_found=False,
+        post_backfill_chunk_size=None,
     ):
         """
         Fetches basic video info from a list of channel URLs in chunks from newest to oldest.
         If existing_ids_checker (callable taking a list of IDs and returning existing subset) or
         existing_ids is provided, stops crawling each channel once consecutive_seen_threshold
-        consecutive already-seen videos are encountered.
+        consecutive already-seen videos are encountered (once backfill is complete, if
+        is_backfill_complete_checker is provided).
         Interleaves videos across multiple channels so latest videos across all channels are processed first.
         Returns a list of dicts with id, url, title, upload_date.
         """
@@ -53,6 +58,10 @@ class YouTubeClient:
                 chunk_size=chunk_size,
                 consecutive_seen_threshold=consecutive_seen_threshold,
                 max_chunks=max_chunks,
+                is_backfill_complete_checker=is_backfill_complete_checker,
+                on_backfill_complete=on_backfill_complete,
+                stop_when_candidates_found=stop_when_candidates_found,
+                post_backfill_chunk_size=post_backfill_chunk_size,
             )
             channel_videos_list.append(channel_items)
 
@@ -75,14 +84,33 @@ class YouTubeClient:
         chunk_size=500,
         consecutive_seen_threshold=5,
         max_chunks=50,
+        is_backfill_complete_checker=None,
+        on_backfill_complete=None,
+        stop_when_candidates_found=False,
+        post_backfill_chunk_size=None,
     ):
         logger.info(f"Fetching videos from: {url}")
         channel_items = []
         start = 1
         chunk_count = 0
+        is_backfill_complete = (
+            False
+            if is_backfill_complete_checker is None
+            else bool(is_backfill_complete_checker(url))
+        )
+        allow_early_stop = (
+            True if is_backfill_complete_checker is None else is_backfill_complete
+        )
+        effective_chunk_size = (
+            post_backfill_chunk_size
+            if (is_backfill_complete and post_backfill_chunk_size)
+            else chunk_size
+        )
+        reached_end = False
+        had_error = False
 
         while chunk_count < max_chunks:
-            end = start + chunk_size - 1
+            end = start + effective_chunk_size - 1
             opts = dict(self._get_base_opts(), extract_flat=True)
             opts["playliststart"] = start
             opts["playlistend"] = end
@@ -92,6 +120,7 @@ class YouTubeClient:
                     info = ydl.extract_info(url, download=False)
                     entries = info.get("entries", [])
             except yt_dlp.utils.DownloadError as e:
+                had_error = True
                 msg = str(e).splitlines()[0].strip() if str(e).strip() else type(e).__name__
                 marker = " Use --cookies-from-browser"
                 if marker in msg:
@@ -101,6 +130,7 @@ class YouTubeClient:
                 )
                 break
             except Exception as e:
+                had_error = True
                 logger.error(
                     f"Error fetching channel {url} (range {start}-{end}): {e}",
                     exc_info=True,
@@ -108,6 +138,7 @@ class YouTubeClient:
                 break
 
             if not entries:
+                reached_end = True
                 break
 
             consecutive_seen = 0
@@ -143,17 +174,38 @@ class YouTubeClient:
                         }
                     )
 
-            if consecutive_seen >= consecutive_seen_threshold:
+            if allow_early_stop and consecutive_seen >= consecutive_seen_threshold:
                 logger.info(
                     f"Chunk {start}-{end} in {url} ended with {consecutive_seen} consecutive existing videos. Stopping crawl."
                 )
                 stop_crawling = True
 
-            if stop_crawling or len(entries) < chunk_size:
+            if len(entries) < effective_chunk_size:
+                reached_end = True
+
+            if stop_crawling or reached_end:
+                break
+
+            if stop_when_candidates_found and channel_items:
+                logger.info(
+                    f"Found {len(channel_items)} candidate videos in chunk {start}-{end} for {url}; stopping deeper crawl for this run."
+                )
                 break
 
             start = end + 1
             chunk_count += 1
+
+        if (
+            not allow_early_stop
+            and reached_end
+            and not had_error
+            and not channel_items
+            and on_backfill_complete is not None
+        ):
+            on_backfill_complete(url)
+            logger.info(
+                f"Historical backfill complete for {url}; enabling early-stop for future crawls."
+            )
 
         logger.info(f"Found {len(channel_items)} candidate videos from {url}.")
         return channel_items
