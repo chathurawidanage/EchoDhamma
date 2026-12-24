@@ -11,6 +11,7 @@ import sentry_sdk
 from sentry_sdk.integrations.flask import FlaskIntegration
 import logging
 from echodhamma.utils.logger import setup_logging
+from echodhamma.utils.sentry_filter import sentry_before_send
 from echodhamma.services.minio_tracker import MinioTracker
 
 # Configure logging for the application
@@ -36,6 +37,7 @@ for _access_logger_name in ("gunicorn.access", "werkzeug"):
 sentry_sdk.init(
     dsn=os.getenv("SENTRY_DSN"),
     integrations=[FlaskIntegration()],
+    before_send=sentry_before_send,
     traces_sample_rate=1.0,
     profile_session_sample_rate=1.0,
     profile_lifecycle="trace",

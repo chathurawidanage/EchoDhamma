@@ -13,6 +13,8 @@ class YouTubeClient:
         return {
             "quiet": True,
             "no_warnings": True,
+            "js_runtimes": {"node": {}},
+            "remote_components": ["ejs:github"],
             "extractor_args": {
                 "youtube": {
                     "player_client": self.clients,

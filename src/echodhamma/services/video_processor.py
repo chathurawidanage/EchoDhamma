@@ -38,7 +38,14 @@ class VideoProcessor:
         self.yt_rate_limiter = yt_rate_limiter
         self.thero_name = config.get("name", "Unknown")
         self.thero_id = config.get("id", "unknown")
-        self.base_url = f"{self.s3.endpoint}/{self.s3.bucket}"
+        base_url_cfg = self.config.get("base_url", "")
+        rss_url_cfg = self.config.get("rss", "")
+        if base_url_cfg and base_url_cfg.startswith("http"):
+            self.base_url = base_url_cfg.rstrip("/")
+        elif rss_url_cfg and rss_url_cfg.startswith("http"):
+            self.base_url = rss_url_cfg.rsplit("/", 1)[0]
+        else:
+            self.base_url = f"{self.s3.endpoint.rstrip('/')}/{self.s3.bucket}"
 
     def discover(self, video_url, is_whitelisted=False):
         """

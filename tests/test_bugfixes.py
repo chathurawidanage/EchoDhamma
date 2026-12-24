@@ -471,6 +471,31 @@ def test_enrich_pauses_uncached_ai_calls_for_run_on_error(db_and_thero):
         assert ps.video_processor.enrich_and_download.call_count == 1
 
 
+def test_public_base_url_derived_from_rss_config(db_and_thero):
+    db, thero_id = db_and_thero
+
+    mock_s3 = MagicMock()
+    mock_s3.endpoint = "http://100.76.18.85:9000"
+    mock_s3.bucket = "my-bucket"
+
+    with patch("echodhamma.core.sync.S3Manager", return_value=mock_s3), patch(
+        "echodhamma.core.sync.YouTubeClient"
+    ), patch("echodhamma.core.sync.AIManager"):
+        # Explicit base_url takes precedence
+        cfg_base = _cfg(thero_id)
+        cfg_base["base_url"] = "https://files.widanage.com/my-bucket/"
+        ps_base = PodcastSync(cfg_base, db_manager=db)
+        assert ps_base.base_url == "https://files.widanage.com/my-bucket"
+        assert ps_base.video_processor.base_url == "https://files.widanage.com/my-bucket"
+
+        # Backwards-compatible fallback to rss URL
+        cfg_rss = _cfg(thero_id)
+        cfg_rss["rss"] = "https://files.widanage.com/my-bucket/podcast.xml"
+        ps_rss = PodcastSync(cfg_rss, db_manager=db)
+        assert ps_rss.base_url == "https://files.widanage.com/my-bucket"
+        assert ps_rss.video_processor.base_url == "https://files.widanage.com/my-bucket"
+
+
 def test_youtube_client_default_opts():
     from echodhamma.services.youtube_client import YouTubeClient
 

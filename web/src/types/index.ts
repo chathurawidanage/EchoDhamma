@@ -45,7 +45,8 @@ export interface TheroConfig {
   enabled: boolean;
   name: string;
   name_sinhala?: string;
-  rss?: string; // Absolute path to podcast RSS feed
+  base_url?: string; // Public base URL for S3 assets and RSS feed
+  rss?: string; // Legacy absolute path to podcast RSS feed
   blocklist: string[];
   youtube_channel_urls: string[];
   ai_config: AIConfig;

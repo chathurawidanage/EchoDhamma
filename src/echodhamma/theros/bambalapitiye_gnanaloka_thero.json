@@ -4,7 +4,7 @@
     "enabled": true,
     "name": "Ven. Bambalapitiye Gnanaloka Thero",
     "name_sinhala": "බම්බලපිටියේ ඤාණාලෝක ස්වාමීන් වහන්සේ",
-    "rss": "https://files.widanage.com/saddharmadhara-podcast/podcast.xml",
+    "base_url": "https://files.widanage.com/saddharmadhara-podcast",
     "blocklist": [],
     "youtube_channel_urls": [
         "https://www.youtube.com/channel/UCXFiIVHYqQmgpmIi7KChMkQ/videos"

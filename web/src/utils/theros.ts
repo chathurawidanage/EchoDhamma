@@ -5,6 +5,10 @@ import { TheroConfig } from '../types';
  * Safe to import on the client.
  */
 export function getTheroS3BaseUrl(config: TheroConfig): string {
+  if (config.base_url) {
+    return config.base_url.replace(/\/$/, '');
+  }
+
   if (config.rss) {
     // Extract base S3 directory from the RSS feed absolute URL
     return config.rss.substring(0, config.rss.lastIndexOf('/'));

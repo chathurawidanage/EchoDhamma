@@ -14,6 +14,10 @@ from echodhamma.services.ai_manager import (
 from echodhamma.services.audio_processor import AudioProcessor
 from echodhamma.services.database import DatabaseManager
 from echodhamma.utils.logger import setup_logging
+from echodhamma.utils.sentry_filter import (
+    is_transient_upstream_error,
+    sentry_before_send,
+)
 from echodhamma.core.metrics import (
     filtered_items_counter,
     sync_run_counter,
@@ -90,7 +94,14 @@ class PodcastSync:
             access_key=os.getenv(s3_conf["access_key_env"]),
             secret_key=os.getenv(s3_conf["secret_key_env"]),
         )
-        self.base_url = f"{self.s3.endpoint}/{self.s3.bucket}"
+        base_url_cfg = thero_config.get("base_url", "")
+        rss_url_cfg = thero_config.get("rss", "")
+        if base_url_cfg and base_url_cfg.startswith("http"):
+            self.base_url = base_url_cfg.rstrip("/")
+        elif rss_url_cfg and rss_url_cfg.startswith("http"):
+            self.base_url = rss_url_cfg.rsplit("/", 1)[0]
+        else:
+            self.base_url = f"{self.s3.endpoint.rstrip('/')}/{self.s3.bucket}"
 
         self.audio = AudioProcessor(self.thero_name)
         self.rate_limiter = RateLimiter(
@@ -462,15 +473,21 @@ class PodcastSync:
                     success_counter.labels(thero=self.thero_id).inc()
             except AIGenerationError as e:
                 ai_blocked = True
-                logger.error(
-                    f"[{self.thero_name}] AI error during enrichment for {vid_id} "
-                    f"(pausing uncached AI calls for this run): {e}",
-                    exc_info=True,
-                )
-                with sentry_sdk.new_scope() as scope:
-                    scope.set_tag("video_id", vid_id)
-                    scope.set_tag("thero_id", self.thero_id)
-                    sentry_sdk.capture_exception(e)
+                if is_transient_upstream_error(e):
+                    logger.warning(
+                        f"[{self.thero_name}] Transient AI error during enrichment for {vid_id} "
+                        f"(pausing uncached AI calls for this run): {e}"
+                    )
+                else:
+                    logger.error(
+                        f"[{self.thero_name}] AI error during enrichment for {vid_id} "
+                        f"(pausing uncached AI calls for this run): {e}",
+                        exc_info=True,
+                    )
+                    with sentry_sdk.new_scope() as scope:
+                        scope.set_tag("video_id", vid_id)
+                        scope.set_tag("thero_id", self.thero_id)
+                        sentry_sdk.capture_exception(e)
 
                 failure_counter.labels(thero=self.thero_id).inc()
             except DownloadError as e:
@@ -730,6 +747,7 @@ def run_chapter_alignment_workflow():
 if __name__ == "__main__":
     sentry_sdk.init(
         dsn=os.getenv("SENTRY_DSN"),
+        before_send=sentry_before_send,
         traces_sample_rate=1.0,
         profile_session_sample_rate=1.0,
         profile_lifecycle="trace",
